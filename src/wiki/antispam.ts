@@ -14,7 +14,7 @@ import { can } from './user';
 
 // ---- abuse log ------------------------------------------------------------------------------
 
-export type AbuseFilter = 'ratelimit' | 'spamblacklist' | 'spamregex' | 'captcha';
+export type AbuseFilter = 'ratelimit' | 'spamblacklist' | 'spamregex' | 'captcha' | 'svgscript';
 
 export async function logAbuse(ctx: Ctx, action: string, title: Title | null, filter: AbuseFilter, detail = ''): Promise<void> {
   const t = title ?? Title.make(NS.SPECIAL, 'Badtitle');

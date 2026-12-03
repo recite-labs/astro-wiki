@@ -1,6 +1,7 @@
 import { config } from './config';
 
 export const NS = {
+  MEDIA: -2,
   SPECIAL: -1,
   MAIN: 0,
   TALK: 1,
@@ -24,6 +25,7 @@ const metaNs = config.metaNamespace.replace(/ /g, '_');
 
 /** Canonical namespace names (DB-key form, underscores). */
 export const NAMESPACE_NAMES: Record<number, string> = {
+  [-2]: 'Media',
   [-1]: 'Special',
   0: '',
   1: 'Talk',

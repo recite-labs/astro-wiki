@@ -14,6 +14,7 @@ import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { movePageSpecial, undeleteSpecial } from './pageops';
+import { filePathSpecial, fileStore, listFilesSpecial, uploadSpecial } from './files';
 import { buildMatch, searchText } from './search';
 import { changeEmail, confirmEmail, passwordReset, preferences, sendConfirmation } from './email';
 import { emailEnabled } from './mail';
@@ -377,6 +378,7 @@ const abuseLog: Handler = async (ctx) => {
     spamblacklist: 'the spam blacklist',
     spamregex: 'the spam filter',
     captcha: 'the CAPTCHA',
+    svgscript: 'the SVG safety check',
   };
   const items = rows.slice(0, limit).map((r) => {
     const t = Title.make(r.afl_namespace, r.afl_title);
@@ -747,6 +749,7 @@ const LOG_TYPES: [string, string][] = [
   ['newusers', 'User creation log'],
   ['protect', 'Protection log'],
   ['rights', 'User rights log'],
+  ['upload', 'File upload log'],
 ];
 
 const logPage: Handler = async (ctx, sub) => {
@@ -1013,6 +1016,9 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
   { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },
   { name: 'Categories', heading: 'Categories', group: 'Lists of pages', handler: categoriesPage },
+  { name: 'Upload', heading: 'Upload file', group: 'Media reports and uploads', handler: uploadSpecial, restricted: (c) => !!fileStore() && can(c.user, 'upload') },
+  { name: 'ListFiles', heading: 'File list', group: 'Media reports and uploads', handler: listFilesSpecial },
+  { name: 'FilePath', heading: 'File path', group: 'Media reports and uploads', handler: filePathSpecial },
   { name: 'UnusedCategories', heading: 'Unused categories', group: 'Maintenance reports', handler: unusedCategories },
   { name: 'WhatLinksHere', heading: 'What links here', group: 'Page tools', handler: whatLinksHere },
   { name: 'WantedPages', heading: 'Wanted pages', group: 'Maintenance reports', handler: wantedPage('pages', 'WantedPages', 'Wanted pages', 'link') },
@@ -1050,6 +1056,8 @@ const ALIASES: Record<string, string> = {
   resetpass: 'PasswordReset',
   mypreferences: 'Preferences',
   movepage: 'MovePage',
+  imagelist: 'ListFiles',
+  listimages: 'ListFiles',
 };
 
 export function findSpecialPage(name: string): SpecialPage | undefined {

@@ -10,5 +10,15 @@
       "database_name": "astrowiki",
       "migrations_dir": "migrations"
     }
+  ],
+  // Uploaded files. Remove this to run the wiki without uploads.
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "astrowiki-files"
+    }
   ]
+  // Thumbnails: uncomment to resize images with Cloudflare Images (see the README).
+  // Without it, pages show the original files scaled by the browser.
+  // ,"images": { "binding": "IMAGES" }
 }

@@ -23,7 +23,9 @@ export type Right =
   | 'undelete' // restore deleted pages
   | 'noratelimit' // not affected by rateLimits
   | 'skipcaptcha' // never asked to solve a CAPTCHA
-  | 'abuselog'; // view Special:AbuseLog
+  | 'abuselog' // view Special:AbuseLog
+  | 'upload' // upload new files
+  | 'reupload'; // upload a new version of an existing file
 
 export const config = {
   /** $wgSitename */
@@ -46,9 +48,9 @@ export const config = {
   groupPermissions: {
     '*': { read: true, createaccount: true },
     user: { edit: true, createpage: true, createtalk: true, minoredit: true, move: true },
-    autoconfirmed: { editsemiprotected: true, skipcaptcha: true },
+    autoconfirmed: { editsemiprotected: true, skipcaptcha: true, upload: true, reupload: true },
     sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true, rollback: true,
-      suppressredirect: true, delete: true, undelete: true, noratelimit: true, skipcaptcha: true, abuselog: true },
+      suppressredirect: true, delete: true, undelete: true, noratelimit: true, skipcaptcha: true, abuselog: true, upload: true, reupload: true },
     bureaucrat: { userrights: true, noratelimit: true },
   } as Record<string, Partial<Record<Right, boolean>>>,
 
@@ -110,6 +112,7 @@ export const config = {
     mailpassword: { ip: [5, 3600] },
     confirmemail: { newbie: [3, 86400], user: [10, 86400] },
     changeemail: { newbie: [1, 86400], user: [4, 86400] },
+    upload: { newbie: [8, 60], user: [30, 60] },
   } as Record<string, Record<string, [number, number]>>,
 
   /**
@@ -131,6 +134,17 @@ export const config = {
   /** Lifetime in seconds of email confirmation links (7 days) and password reset links (1 hour). */
   emailConfirmationExpiry: 7 * 24 * 3600,
   passwordResetExpiry: 3600,
+
+  /**
+   * File uploads (stored in the R2 bucket bound as FILES; uploads are off without it).
+   * $wgFileExtensions: only these types are accepted, and the content must match the extension.
+   * SVG files containing scripts, event handlers or references to other resources are refused.
+   */
+  fileExtensions: ['png', 'gif', 'jpg', 'jpeg', 'webp', 'svg'],
+  /** $wgMaxUploadSize in bytes. Workers accept request bodies up to 100 MB on the Free plan. */
+  maxUploadSize: 10 * 1024 * 1024,
+  /** Default thumbnail width in pixels ([[File:X|thumb]]); upright scales it. */
+  thumbWidth: 220,
 
   /** Max page size in bytes ($wgMaxArticleSize, MediaWiki default 2 MiB). */
   maxArticleSize: 2 * 1024 * 1024,

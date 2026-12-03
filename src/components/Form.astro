@@ -7,7 +7,7 @@ const { form, csrfToken } = Astro.props;
 let n = 0;
 const id = (name: string) => `f-${name}-${n++}`;
 ---
-<form method={form.method} action={form.action} class:list={['wiki-form', { inline: form.inline }]}>
+<form method={form.method} action={form.action} enctype={form.enctype} class:list={['wiki-form', { inline: form.inline }]}>
   {form.method === 'post' && <input type="hidden" name="wpEditToken" value={csrfToken} />}
   <div class="wiki-form__body">
     {form.legend && <h2 class="wiki-form__legend">{form.legend}</h2>}
@@ -34,6 +34,12 @@ const id = (name: string) => `f-${name}-${n++}`;
               <select id={fid} name={f.name} class="cdx-select">
                 {(f.options ?? []).map(([v, l]) => <option value={v} selected={v === f.value}>{l}</option>)}
               </select>
+            </Field>
+          );
+        case 'file':
+          return (
+            <Field label={f.label} for={fid} help={f.help}>
+              <input class="wiki-form__file" type="file" id={fid} name={f.name} accept={f.accept} required={f.required} />
             </Field>
           );
         case 'textarea':

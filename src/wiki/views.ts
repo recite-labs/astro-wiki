@@ -38,6 +38,9 @@ export interface ArticleView extends ViewBase {
   /** Category pages: the member listing (HTML) and whether the category is hidden. */
   categoryListing?: string;
   hiddenCategory?: boolean;
+  /** File pages: the file above the text, its history and usage below (HTML). */
+  fileTop?: string;
+  fileBottom?: string;
 }
 
 export interface MissingView extends ViewBase {
@@ -47,6 +50,8 @@ export interface MissingView extends ViewBase {
   categoryListing?: string;
   /** "This page has been deleted" notice with the deletion log (HTML). */
   deletedNotice?: string;
+  fileTop?: string;
+  fileBottom?: string;
 }
 
 export interface EditView extends ViewBase {
@@ -143,7 +148,7 @@ export interface ListView extends ViewBase {
 
 /** Generic forms (login, block, user rights, …) built from a field list. */
 export interface FormField {
-  type: 'text' | 'password' | 'email' | 'select' | 'checkbox' | 'checkboxes' | 'hidden' | 'textarea' | 'html';
+  type: 'text' | 'password' | 'email' | 'select' | 'checkbox' | 'checkboxes' | 'hidden' | 'textarea' | 'html' | 'file';
   name: string;
   label?: string;
   value?: string;
@@ -156,11 +161,15 @@ export interface FormField {
   help?: string;
   html?: string;
   autofocus?: boolean;
+  /** For 'file': accepted extensions/types. */
+  accept?: string;
 }
 
 export interface FormSpec {
   method: 'get' | 'post';
   action: string;
+  /** multipart/form-data for forms with a file field. */
+  enctype?: 'multipart/form-data';
   fields: FormField[];
   submit: string;
   /** Fieldset legend. */

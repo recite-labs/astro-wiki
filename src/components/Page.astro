@@ -12,6 +12,7 @@ import { can } from '../wiki/user';
 import { specialPage, userPage, userTalkPage } from '../wiki/format';
 import { formatDate } from '../wiki/time';
 import { isWatched } from '../wiki/watchlist';
+import { fileStore } from '../wiki/files';
 import Article from './views/Article.astro';
 import Missing from './views/Missing.astro';
 import Edit from './views/Edit.astro';
@@ -91,6 +92,7 @@ const sidebar = config.sidebar.map(([label, target]) => {
   const t = /^https?:/.test(target) ? null : Title.newFromText(target);
   return { label, href: t ? t.url() : target };
 });
+if (fileStore() && can(user, 'upload')) sidebar.push({ label: 'Upload file', href: specialPage('Upload').url() });
 const lastEdited = view.kind === 'article' && view.revision.isLatest ? view.revision.timestamp : null;
 const editHeading =
   view.kind === 'edit'

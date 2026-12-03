@@ -120,7 +120,7 @@ a.mw-selflink { font-weight: var(--font-weight-bold); color: inherit; }
 .cdx-message p { margin: 0 0 var(--spacing-25); }
 
 /* Article content */
-.mw-parser-output { font-size: var(--font-size-medium); line-height: var(--line-height-medium); overflow-wrap: break-word; }
+.mw-parser-output { font-size: var(--font-size-medium); line-height: var(--line-height-medium); overflow-wrap: break-word; display: flow-root; }
 .mw-parser-output p { margin: 0.5em 0; }
 .mw-heading { display: flex; align-items: baseline; gap: var(--spacing-50); flex-wrap: wrap; }
 .mw-heading h1, .mw-heading h2 { font-family: var(--font-family-heading-main); font-weight: var(--font-weight-normal); border-bottom: var(--border-width-base) solid var(--border-color-base); flex: 1 1 auto; }
@@ -308,3 +308,38 @@ ol.references[data-mw-group] { list-style-type: decimal; }
 .mw-cite-backlink { color: var(--color-subtle); margin-right: var(--spacing-25); }
 .mw-cite-backlink sup { font-size: var(--font-size-x-small); }
 .mw-ext-cite-error { font-size: var(--font-size-small); }
+
+/* Images ([[File:…]]), MediaWiki's media structure */
+figure[typeof~='mw:File'], figure[typeof~='mw:File/Thumb'], figure[typeof~='mw:File/Frame'], figure[typeof~='mw:File/Frameless'] { margin: 0; display: table; }
+figure[typeof~='mw:File/Thumb'], figure[typeof~='mw:File/Frame'] {
+  border: 1px solid var(--border-color-subtle); background-color: var(--background-color-interactive-subtle);
+  padding: 3px; margin: 0.5em 0 1.3em 1.4em; float: right; clear: right;
+}
+figure.mw-halign-right { float: right; clear: right; margin: 0.5em 0 1.3em 1.4em; }
+figure.mw-halign-left { float: left; clear: left; margin: 0.5em 1.4em 1.3em 0; }
+figure.mw-halign-center { margin: 0.5em auto; float: none; clear: both; }
+figure.mw-halign-none { float: none; clear: none; margin: 0.5em 0; }
+figure[typeof~='mw:File'] > figcaption, figure[typeof~='mw:File/Frameless'] > figcaption { display: none; }
+figure[typeof~='mw:File/Thumb'] > figcaption, figure[typeof~='mw:File/Frame'] > figcaption {
+  display: table-caption; caption-side: bottom; padding: 0 6px 6px; font-size: var(--font-size-small); line-height: var(--line-height-small);
+  border: 1px solid var(--border-color-subtle); border-top: 0; background-color: var(--background-color-interactive-subtle); word-break: break-word;
+}
+figure[typeof~='mw:File/Thumb'] .mw-file-element { border: 1px solid var(--border-color-subtle); background-color: var(--background-color-base); }
+.mw-file-element { max-width: 100%; height: auto; vertical-align: middle; }
+.mw-image-border .mw-file-element { border: 1px solid var(--border-color-subtle); }
+.mw-valign-middle .mw-file-element { vertical-align: middle; }
+.mw-valign-top .mw-file-element, .mw-valign-text-top .mw-file-element { vertical-align: top; }
+.mw-valign-bottom .mw-file-element, .mw-valign-text-bottom .mw-file-element { vertical-align: bottom; }
+.mw-valign-baseline .mw-file-element { vertical-align: baseline; }
+.mw-broken-media { display: inline-block; padding: 2px 6px; border: 1px dashed var(--border-color-base); font-size: var(--font-size-small); }
+@media (max-width: 640px) {
+  figure[typeof~='mw:File/Thumb'], figure[typeof~='mw:File/Frame'], figure.mw-halign-left, figure.mw-halign-right { float: none; margin: 0.5em auto; }
+}
+
+/* File description pages and lists */
+.fullImageLink { margin-bottom: var(--spacing-100); }
+.fullImageLink img { max-width: 100%; height: auto; background: repeating-conic-gradient(#eaecf0 0% 25%, #fff 0% 50%) 50% / 16px 16px; }
+.mw-filepage-resolutioninfo { font-size: var(--font-size-small); color: var(--color-subtle); margin-top: var(--spacing-25); }
+table.filehistory td, table.mw-listfiles td { vertical-align: middle; }
+table.filehistory img, table.mw-listfiles img { max-width: 120px; height: auto; }
+.wiki-form__file { font: inherit; }

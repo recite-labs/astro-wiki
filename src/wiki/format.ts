@@ -91,6 +91,8 @@ export function logLineHtml(r: LogRow): string {
     }
     case 'delete/delete': action = `deleted page ${page}`; break;
     case 'delete/delete_redir': action = `deleted redirect ${page} by overwriting`; break;
+    case 'upload/upload': action = `uploaded ${page}`; break;
+    case 'upload/overwrite': action = `uploaded a new version of ${page}`; break;
     case 'delete/restore': action = `restored page ${page}${params.count ? ` (${params.count} revision${params.count === 1 ? '' : 's'})` : ''}`; break;
     default: action = `${escapeHtml(r.log_type)}/${escapeHtml(r.log_action)} ${page}`;
   }

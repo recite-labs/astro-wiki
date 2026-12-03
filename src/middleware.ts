@@ -17,7 +17,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const row = await getSessionUser(env.DB, context.cookies);
   context.locals.user = row ? await loadUser(env.DB, row, ip) : anonymousUser(ip);
-  context.locals.csrfToken = getCsrfToken(context.cookies, context.url.protocol === 'https:');
+  // Uploaded files are cacheable and never take form posts: don't set the CSRF cookie on them.
+  context.locals.csrfToken = pathname.startsWith('/images/') ? '' : getCsrfToken(context.cookies, context.url.protocol === 'https:');
 
   let response = await next();
   try {
@@ -32,7 +33,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   // Wiki content can never contain scripts (the sanitizer strips them); CSP is defence in depth.
   // Only in production: the dev server injects inline scripts.
-  if (import.meta.env.PROD) {
+  // Uploaded files set their own, stricter policy.
+  if (import.meta.env.PROD && !headers.has('Content-Security-Policy')) {
     // Cloudflare Turnstile (CAPTCHA) loads a script and an iframe from challenges.cloudflare.com.
     const turnstile = env.TURNSTILE_SITE_KEY ? ' https://challenges.cloudflare.com' : '';
     headers.set(

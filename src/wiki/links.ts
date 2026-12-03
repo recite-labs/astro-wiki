@@ -17,6 +17,8 @@ export interface LinkData {
   categories: { name: string; sortkey: string; prefix: string }[];
   redirect: Title | null;
   properties: Record<string, string>;
+  /** Files used ([[File:…]]), DB keys. */
+  images: string[];
 }
 
 /** The category sort key: explicit key, then {{DEFAULTSORT:}}, then the page title. */
@@ -31,6 +33,7 @@ export function linkDataFromParse(title: Title, out: ParseOutput): LinkData {
     }),
     redirect: out.redirect,
     properties: out.properties,
+    images: out.images,
   };
 }
 
@@ -83,6 +86,8 @@ export function linksUpdateStatements(db: DB, pageId: number, revId: number, tit
       data.categories.map((c) => [c.name, c.sortkey, c.prefix]),
       guard,
     ),
+    del('imagelinks', 'il_from'),
+    ...guardedInserts(db, 'imagelinks', [['il_from', pageId]], ['il_to'], [...new Set(data.images)].map((n) => [n]), guard),
     del('redirect', 'rd_from'),
     del('page_props', 'pp_page'),
     ...guardedInserts(db, 'page_props', [['pp_page', pageId]], ['pp_propname', 'pp_value'], props, guard),
@@ -108,6 +113,7 @@ export function deleteLinksStatements(db: DB, pageId: number): D1PreparedStateme
     db.prepare('DELETE FROM pagelinks WHERE pl_from = ?').bind(pageId),
     db.prepare('DELETE FROM templatelinks WHERE tl_from = ?').bind(pageId),
     db.prepare('DELETE FROM categorylinks WHERE cl_from = ?').bind(pageId),
+    db.prepare('DELETE FROM imagelinks WHERE il_from = ?').bind(pageId),
     db.prepare('DELETE FROM redirect WHERE rd_from = ?').bind(pageId),
     db.prepare('DELETE FROM page_props WHERE pp_page = ?').bind(pageId),
   ];

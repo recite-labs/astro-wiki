@@ -6,6 +6,7 @@ const { chromium } = require('playwright');
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 
 const BASE = process.argv[2] ?? 'http://localhost:4321';
 const SHOTS = process.env.SHOTS;
@@ -854,6 +855,167 @@ await step('raw action and canonical URL redirects', async () => {
   assert.equal(r.headers()['location'], '/wiki/Main_Page');
 });
 
+/** A solid-colour RGB PNG of the given size. */
+function makePng(width, height, [r, g, bl]) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const x of buf) c = crcTable[(c ^ x) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: width }, () => [r, g, bl]).flat())]);
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+async function upload(page, file, dest = '', summary = '', ignoreWarnings = false) {
+  await page.goto(`${BASE}/wiki/Special:Upload`);
+  await page.setInputFiles('input[name=wpUploadFile]', file);
+  if (dest) await page.fill('input[name=wpDestFile]', dest);
+  if (summary) await page.fill('textarea[name=wpUploadDescription]', summary);
+  await page.click('button.cdx-button--weight-primary');
+  await page.waitForLoadState();
+  if (ignoreWarnings && (await page.locator('input[name=wpIgnoreWarning]').count())) {
+    await page.setInputFiles('input[name=wpUploadFile]', file);
+    await page.click('button.cdx-button--weight-primary');
+    await page.waitForLoadState();
+  }
+}
+
+await step('file uploads: Special:Upload, file pages, [[File:]] thumbnails, versions, delete and undelete', async () => {
+  const fileName = `Sample ${run}.png`;
+  const fileKey = fileName.replace(/ /g, '_');
+  const user = `Gallery ${run}`;
+
+  // Logged-out visitors and accounts that aren't autoconfirmed (Carol, from the anti-spam step) can't upload.
+  await anon.goto(`${BASE}/wiki/Special:Upload`);
+  assert.match(await anon.textContent('#content'), /log in/);
+  const ctxC = await browser.newContext();
+  const c = await ctxC.newPage();
+  await c.goto(`${BASE}/wiki/Special:UserLogin`);
+  await c.fill('input[name=wpName]', `Carol${run}`);
+  await c.fill('input[name=wpPassword]', pw);
+  await c.click('button.cdx-button--weight-primary');
+  await c.waitForLoadState();
+  await c.goto(`${BASE}/wiki/Special:Upload`);
+  assert.match(await c.textContent('#content'), /do not have permission to upload/);
+  await ctxC.close();
+
+  // Wrong content for the extension, and an SVG with a script, are refused.
+  await upload(a, { name: 'Fake.png', mimeType: 'image/png', buffer: Buffer.from('<html><script>alert(1)</script></html>') });
+  assert.match(await a.textContent('.cdx-message--error'), /not a supported image/);
+  await upload(a, { name: `Bad ${run}.svg`, mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="1" height="1"/></svg>') });
+  assert.match(await a.textContent('.cdx-message--error'), /cannot be uploaded/);
+  await upload(a, { name: `Mismatch ${run}.jpg`, mimeType: 'image/jpeg', buffer: makePng(4, 4, [0, 0, 0]) });
+  assert.match(await a.textContent('.cdx-message--error'), /does not match/);
+
+  // A page that uses the file before it exists links to the upload form.
+  await edit(a, user, `[[File:${fileName}|thumb|left|200px|A ''red'' [[${page1}|square]]]]\n\nInline [[File:${fileName}|20px|tiny]] and [[Media:${fileName}|download]].`);
+  assert.equal(await a.locator('figure[typeof~="mw:Error"] a.new').count(), 1);
+
+  // Upload: the file page shows the file; the page using it now shows it.
+  await upload(a, { name: 'red.png', mimeType: 'image/png', buffer: makePng(400, 300, [220, 30, 30]) }, fileName, 'A red square');
+  assert.equal(await a.textContent('#firstHeading'), `File:${fileName}`);
+  const src = await a.getAttribute('.fullImageLink img', 'src');
+  assert.match(src, new RegExp(`^/images/[0-9a-f]{16}/${encodeURIComponent(fileKey)}$`));
+  assert.match(await a.textContent('.mw-filepage-resolutioninfo'), /400 × 300 pixels/);
+  assert.match(await a.textContent('.mw-parser-output'), /A red square/);
+  assert.equal(await a.locator('table.filehistory tr').count(), 2);
+
+  const res = await a.request.get(`${BASE}${src}`);
+  assert.equal(res.status(), 200);
+  assert.equal(res.headers()['content-type'], 'image/png');
+  assert.match(res.headers()['content-security-policy'], /default-src 'none'/);
+  assert.match(res.headers()['cache-control'], /immutable/);
+  assert.equal((await res.body()).length, makePng(400, 300, [220, 30, 30]).length);
+  const current = await a.request.get(`${BASE}/images/${encodeURIComponent(fileKey)}`, { maxRedirects: 0 });
+  assert.equal(current.status(), 302);
+  assert.equal(current.headers()['location'], src);
+
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+  const fig = a.locator('figure[typeof="mw:File/Thumb"].mw-halign-left');
+  assert.equal(await fig.count(), 1);
+  assert.equal(await fig.locator('img').getAttribute('width'), '200');
+  assert.equal(await fig.locator('img').getAttribute('height'), '150');
+  assert.match(await fig.locator('img').getAttribute('src'), /\/images\/thumb\/[0-9a-f]{16}\/200px-/);
+  assert.equal(await fig.locator('figcaption i').textContent(), 'red');
+  assert.equal(await fig.locator('figcaption a').textContent(), 'square');
+  assert.equal(await a.locator('.mw-parser-output p span[typeof="mw:File"] img[width="20"]').count(), 1);
+  assert.equal(await a.locator(`a.internal[href="${src}"]`).textContent(), 'download');
+  // The thumbnail URL works (resized with Cloudflare Images when configured, the original otherwise).
+  const thumb = await a.request.get(`${BASE}${await fig.locator('img').getAttribute('src')}`);
+  assert.equal(thumb.status(), 200);
+  assert.match(thumb.headers()['content-type'], /^image\//);
+
+  // File usage, the upload log and the file list.
+  await a.goto(`${BASE}/wiki/File:${encodeURIComponent(fileKey)}`);
+  assert.match(await a.textContent('.mw-imagepage-linkstoimage'), new RegExp(user));
+  await a.goto(`${BASE}/wiki/Special:Log/upload`);
+  assert.match(await a.textContent('#content'), new RegExp(`uploaded File:${fileName}`));
+  await a.goto(`${BASE}/wiki/Special:ListFiles`);
+  assert.match(await a.textContent('table.mw-listfiles'), new RegExp(fileName));
+
+  // A new version: warned first, then the history has two versions and pages show the new one.
+  await upload(a, { name: 'blue.png', mimeType: 'image/png', buffer: makePng(300, 300, [30, 30, 220]) }, fileName, 'Now blue');
+  assert.match(await a.textContent('#content'), /A file with this name already exists/);
+  await a.setInputFiles('input[name=wpUploadFile]', { name: 'blue.png', mimeType: 'image/png', buffer: makePng(300, 300, [30, 30, 220]) });
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('table.filehistory tr').count(), 3);
+  assert.match(await a.textContent('.mw-filepage-resolutioninfo'), /300 × 300 pixels/);
+  const newSrc = await a.getAttribute('.fullImageLink img', 'src');
+  assert.notEqual(newSrc, src);
+  assert.equal((await a.request.get(`${BASE}${src}`)).status(), 200, 'old versions stay available');
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+  assert.equal(await a.locator('figure[typeof="mw:File/Thumb"] img').getAttribute('height'), '200');
+
+  // Deleting the file page deletes the file; undeleting brings both back.
+  await a.goto(`${BASE}/w/index.php?title=File:${encodeURIComponent(fileKey)}&action=delete`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.equal((await a.request.get(`${BASE}${newSrc}`)).status(), 404);
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+  assert.equal(await a.locator('figure[typeof~="mw:Error"]').count(), 1);
+  await a.goto(`${BASE}/wiki/Special:Undelete/File:${encodeURIComponent(fileKey)}`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.equal((await a.request.get(`${BASE}${newSrc}`)).status(), 200);
+  await a.goto(`${BASE}/wiki/File:${encodeURIComponent(fileKey)}`);
+  assert.equal(await a.locator('table.filehistory tr').count(), 3);
+
+  // Moving the file page renames the file; the extension must stay.
+  await a.goto(`${BASE}/wiki/Special:MovePage/File:${encodeURIComponent(fileKey)}`);
+  await a.fill('input[name=wpNewTitle]', `File:Renamed ${run}.jpg`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('.cdx-message--error'), /extension/);
+  await a.fill('input[name=wpNewTitle]', `File:Renamed ${run}.png`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  await a.goto(`${BASE}/wiki/File:Renamed_${run}.png`);
+  assert.match(await a.getAttribute('.fullImageLink img', 'src'), new RegExp(`/Renamed_${run}\\.png$`));
+  // Pages still using the old name show the file through the redirect left behind.
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+  assert.match(await a.locator('figure[typeof="mw:File/Thumb"] img').getAttribute('src'), new RegExp(`Renamed_${run}\\.png$`));
+});
+
 await step('login throttle and wrong password', async () => {
   for (let i = 0; i < 5; i++) {
     await anon.goto(`${BASE}/wiki/Special:UserLogin`);
@@ -895,6 +1057,8 @@ if (SHOTS) {
   await shot(a, `/w/index.php?title=${encodeURIComponent(page1)}&action=history`, 'history.png');
   await shot(a, `/w/index.php?title=${encodeURIComponent(page1)}&diff=cur&oldid=1`, 'diff.png');
   await shot(a, `/wiki/Special:RecentChanges`, 'rc.png');
+  await shot(a, `/wiki/Gallery_${run}`, 'images.png');
+  await shot(a, `/wiki/File:Renamed_${run}.png`, 'filepage.png');
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const m = await mobile.newPage();
   await shot(m, `/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`, 'mobile.png');

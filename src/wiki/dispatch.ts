@@ -11,7 +11,7 @@ import { deleteAction, moveAction } from './pageops';
 import { makeContext, type Ctx } from './context';
 import { escapeHtml } from './html';
 import { isPublicSpecial, runSpecialPage } from './specials';
-import { Title } from './title';
+import { NS, Title } from './title';
 import { can } from './user';
 import { errorView, type View } from './views';
 
@@ -40,6 +40,8 @@ async function route(ctx: Ctx, rawTitle: string | null): Promise<View | Response
   }
 
   if (title.isSpecial) return runSpecialPage(ctx, title);
+  // Media:X is a link target for the file itself; as a page, it is the file's description page.
+  if (title.ns === NS.MEDIA) return ctx.redirect(Title.make(NS.FILE, title.dbKey).url());
 
   const action = (ctx.param('action') ?? 'view').toLowerCase();
   if (ctx.param('diff') !== null && action === 'view') return diffAction(ctx, title);

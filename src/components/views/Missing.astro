@@ -8,6 +8,7 @@ const { view } = Astro.props;
 const t = view.title!;
 const searchHref = specialPage('Search').url({ search: t.prefixedText, fulltext: 1 });
 ---
+{view.fileTop && <div class="mw-filepage-file" set:html={view.fileTop} />}
 <div class="noarticletext">
   {t.ns === NS.USER || t.ns === NS.USER_TALK ? (
     <p>There is currently no text in this page. You can <a href={searchHref}>search for this page title</a> in other pages, or see <a href={specialPage('Contributions', t.text.split('/')[0]).url()}>the user's contributions</a>.</p>
@@ -18,3 +19,4 @@ const searchHref = specialPage('Search').url({ search: t.prefixedText, fulltext:
   {view.categoryListing && <div class="mw-category-generated" set:html={view.categoryListing} />}
   {view.protectedLevel && <Message type="warning">This title has been protected from creation (level: {view.protectedLevel}).</Message>}
 </div>
+{view.fileBottom && <div class="mw-filepage-details" set:html={view.fileBottom} />}

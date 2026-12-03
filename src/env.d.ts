@@ -18,6 +18,10 @@ declare namespace Cloudflare {
     MAIL_FROM?: string;
     RESEND_API_KEY?: string;
     SEND_EMAIL?: SendEmail;
+    /** Uploaded files; uploads are disabled without it. */
+    FILES?: R2Bucket;
+    /** Cloudflare Images, for thumbnails; without it browsers scale the originals. */
+    IMAGES?: ImagesBinding;
   }
 }
 
@@ -29,4 +33,6 @@ interface Env {
   MAIL_FROM?: string;
   RESEND_API_KEY?: string;
   SEND_EMAIL?: SendEmail;
+  FILES?: R2Bucket;
+  IMAGES?: ImagesBinding;
 }

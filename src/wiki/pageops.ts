@@ -14,6 +14,7 @@ import {
 import { formatComment, link, logListHtml, specialPage, userLinkHtml } from './format';
 import { escapeHtml } from './html';
 import { deleteLinksStatements } from './links';
+import { archiveFileStatements, fileMoveProblem, moveFileStatements, restoreFileStatements } from './files';
 import { getRedirectTarget } from './parser';
 import { touchBacklinksStatements } from './parsercache';
 import { deleteSearchIndexStatement } from './search';
@@ -63,6 +64,8 @@ function deleteStatements(db: DB, page: PageRow, title: Title, actorId: number, 
     deleteSearchIndexStatement(db, id),
     db.prepare('DELETE FROM page_restrictions WHERE pr_page = ?').bind(id),
     db.prepare('DELETE FROM page WHERE page_id = ?').bind(id),
+    // Deleting a file page deletes the file (its versions are kept in the file archive).
+    ...(title.ns === NS.FILE ? archiveFileStatements(db, title.dbKey) : []),
     logStatement(db, { type: 'delete', action: logAction, actorId, title, comment: reason }),
     // Links to the page turn red; pages that transclude it must re-render.
     ...touchBacklinksStatements(db, title, true),
@@ -199,6 +202,7 @@ async function moveOne(
       ),
     );
   }
+  if (from.ns === NS.FILE) stmts.push(...moveFileStatements(db, from.dbKey, to.dbKey));
   stmts.push(
     db.prepare('UPDATE page SET page_namespace = ?, page_title = ? WHERE page_id = ?').bind(to.ns, to.dbKey, page.page_id),
     // The null revision: same content as the latest, recording the move in the history.
@@ -307,6 +311,10 @@ async function checkMove(ctx: Ctx, from: Title, page: PageRow, to: Title, delete
     } else {
       result.errors.push('A page of that name already exists, or the name you have chosen is not valid. Please choose another name.');
     }
+  }
+  if (from.ns === NS.FILE) {
+    const problem = await fileMoveProblem(db, from, to, !!result.over || result.needsDelete);
+    if (problem) result.errors.push(problem);
   }
   return result;
 }
@@ -462,6 +470,7 @@ async function restore(ctx: Ctx, title: Title, ids: number[], reason: string): P
          WHERE page_namespace = ? AND page_title = ?`,
       )
       .bind(now, title.ns, title.dbKey),
+    ...(title.ns === NS.FILE ? restoreFileStatements(db, title.dbKey) : []),
     logStatement(db, { type: 'delete', action: 'restore', actorId, title, comment: reason, params: { count } }),
     ...touchBacklinksStatements(db, title, !existing),
   );

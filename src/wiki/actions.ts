@@ -16,6 +16,7 @@ import { addedLinks } from './spam';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
 import { deletedNotice } from './pageops';
+import { filePageSections, getFiles } from './files';
 import { isWatched, markSeen, notifyWatchersStatement, setWatched } from './watchlist';
 import { sendEditNotifications } from './email';
 import { escapeAttr, escapeHtml } from './html';
@@ -34,6 +35,7 @@ export async function render(ctx: Ctx, text: string, title: Title, editSections:
     linkExists: (titles) => pagesExist(ctx.db, titles),
     fetchTemplates: (titles) => getPageTexts(ctx.db, titles),
     server: ctx.url.origin,
+    fileInfo: (names) => getFiles(ctx.db, names),
   });
 }
 
@@ -124,6 +126,7 @@ export async function viewAction(ctx: Ctx, title: Title): Promise<View | Respons
       protectedLevel: restriction?.level ?? null,
       categoryListing: title.ns === NS.CATEGORY ? await categoryListing(ctx, title) : undefined,
       deletedNotice: (await deletedNotice(ctx, title, false)) || undefined,
+      ...(title.ns === NS.FILE ? await filePageSections(ctx, title) : {}),
       ...tabs,
     };
   }
@@ -213,6 +216,7 @@ async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: Pa
     noindex: !isLatest,
     ...tabs,
   };
+  if (title.ns === NS.FILE) Object.assign(view, await filePageSections(ctx, title));
   if (title.ns === NS.CATEGORY) {
     view.categoryListing = await categoryListing(ctx, title);
     view.hiddenCategory = !!(await categoryInfo(ctx.db, [title.dbKey])).get(title.dbKey)?.hidden;

@@ -4,7 +4,8 @@
  * strip (nowiki/pre/comments) → behaviour switches → HTML sanitizer → tables → headings →
  * internal links → quotes → external links → block levels (lists, paragraphs, <pre>) → TOC.
  *
- * References (<ref>, <references />) are handled in cite.ts. Not supported (yet): images, Lua modules.
+ * References (<ref>, <references />) are handled in cite.ts, images ([[File:…]]) in media.ts.
+ * Not supported (yet): <gallery>, Lua modules.
  */
 import { escapeAttr, escapeHtml, stripTags } from './html';
 import { sanitizeAttributes, sanitizeHtml } from './sanitizer';
@@ -13,6 +14,7 @@ import { formatTime } from './time';
 import { preprocess, type TemplateSource } from './preprocessor';
 import { HEADING_RE, markSectionHeadings } from './sections';
 import { doCite } from './cite';
+import { parseImageOptions, renderImage, renderMediaLink, type FileInfo, type ImageOptions } from './media';
 
 export { HEADING_RE };
 
@@ -28,6 +30,8 @@ export interface ParseOptions {
   fetchTemplates?: (titles: Title[]) => Promise<Map<string, TemplateSource | null>>;
   /** Origin used by {{fullurl:}} and {{SERVER}}. */
   server?: string;
+  /** Look up uploaded files by DB key (no namespace); missing files are left out. */
+  fileInfo?: (names: string[]) => Promise<Map<string, FileInfo>>;
 }
 
 export interface Heading {
@@ -57,6 +61,8 @@ export interface ParseOutput {
   cacheExpiry: number | null;
   /** Limit warnings from the preprocessor. */
   warnings: string[];
+  /** Files used by the page ([[File:…]], [[Media:…]]), as DB keys without the namespace. */
+  images: string[];
 }
 
 const MARK = '\u007f';
@@ -80,6 +86,16 @@ export function getRedirectTarget(text: string): Title | null {
   return t && (t.canExist || t.isExternal) ? t : null;
 }
 
+/** One [[File:…]] or [[Media:…]] use, rendered once file information is loaded. */
+interface MediaUse {
+  kind: 'image' | 'media';
+  title: Title;
+  options: ImageOptions | null;
+  captionHtml: string;
+  captionText: string;
+  link: { open: string; close: string } | null;
+}
+
 interface LinkRecord {
   kind: 'internal' | 'external' | 'interwiki' | 'anchor';
   title?: Title;
@@ -94,6 +110,7 @@ class ParserState {
   categories: Title[] = [];
   categorySortKeys: Record<string, string> = {};
   externalLinkCount = 0;
+  media: MediaUse[] = [];
 
   /**
    * Replace finished HTML with a placeholder so later passes leave it alone.
@@ -145,6 +162,8 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   const headingMarks: HeadingMark[] = [];
   text = doHeadings(text, headingMarks);
   text = doInternalLinks(text, st);
+  // A second pass for [[File:…|…]] whose caption contained links, now turned into markers.
+  if (text.includes('[[')) text = doInternalLinks(text, st, true);
   text = text.split('\n').map(doQuotes).join('\n');
   text = doExternalLinks(text, st);
   // Tag markers must be visible to the block-level pass so it can avoid wrapping them in <p>.
@@ -212,6 +231,16 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   const existing = opts.linkExists && toCheck.length ? await opts.linkExists(dedupeTitles(toCheck)) : new Set<string>();
 
   text = st.unmark(text);
+  if (st.media.length) {
+    const names = [...new Set(st.media.map((m) => m.title.dbKey))];
+    const files = opts.fileInfo ? await opts.fileInfo(names) : new Map<string, FileInfo>();
+    text = text.replace(/\u007fF(\d+)\u007f/g, (_, n) => {
+      const use = st.media[Number(n)];
+      const file = files.get(use.title.dbKey) ?? null;
+      if (use.kind === 'media') return renderMediaLink(use.title, file, use.captionHtml);
+      return renderImage({ title: use.title, file, options: use.options!, captionHtml: use.captionHtml, captionText: use.captionText, link: use.link });
+    });
+  }
   text = text.replace(/\u007fL(\d+)\u007f/g, (_, n) => linkOpenTag(st.links[Number(n)], existing, opts.title));
   text = text.replace(/\u007fLC\u007f/g, '</a>').replace(/\u007f[^\u007f]*\u007f/g, '');
 
@@ -229,6 +258,7 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
     cacheExpiry: pre.volatile ? 3600 : null,
     templates: pre.templates,
     warnings: pre.warnings,
+    images: [...new Set(st.media.map((m) => m.title.dbKey))],
   };
 }
 
@@ -447,11 +477,47 @@ function doHeadings(text: string, marks: HeadingMark[]): string {
     .join('\n');
 }
 
-function doInternalLinks(text: string, st: ParserState): string {
+/** Plain text of parsed inline HTML (markers resolved and removed), for alt and title attributes. */
+function plainText(html: string, st: ParserState): string {
+  return decodeHtmlEntities(stripTags(st.unmark(html).replace(/\u007f[^\u007f]*\u007f/g, ''))).replace(/\s+/g, ' ').trim();
+}
+
+/** [[File:Name|options|caption]] → a marker resolved once the file's size is known. */
+function imageLink(title: Title, rawText: string | undefined, st: ParserState): string {
+  const options = parseImageOptions(rawText !== undefined ? rawText.split('|') : []);
+  const captionHtml = options.caption ? parseInline(options.caption, st) : '';
+  const captionText = plainText(captionHtml, st);
+  if (options.alt !== null) options.alt = plainText(options.alt, st);
+  let link: MediaUse['link'] = null;
+  if (options.link !== null) {
+    const target = plainText(options.link, st);
+    if (target === '') link = { open: '', close: '' };
+    else if (new RegExp(`^${URL_PROTOCOLS}`, 'i').test(target)) {
+      st.links.push({ kind: 'external', href: target, extraClass: 'image' });
+      link = { open: `${MARK}L${st.links.length - 1}${MARK}`, close: `${MARK}LC${MARK}` };
+    } else {
+      const t = Title.newFromText(target);
+      if (t) {
+        st.links.push(t.isExternal ? { kind: 'interwiki', title: t, href: t.url() } : { kind: 'internal', title: t });
+        link = { open: `${MARK}L${st.links.length - 1}${MARK}`, close: `${MARK}LC${MARK}` };
+      }
+    }
+  }
+  st.media.push({ kind: 'image', title: Title.make(NS.FILE, title.dbKey), options, captionHtml, captionText, link });
+  const marker = `${MARK}F${st.media.length - 1}${MARK}`;
+  // Framed and aligned images are blocks (<figure>): keep them out of paragraphs.
+  return options.type === 'thumb' || options.type === 'frame' || options.halign !== null ? st.mark(marker, 'B') : st.mark(marker);
+}
+
+function doInternalLinks(text: string, st: ParserState, filesOnly = false): string {
   const re = /\[\[([^\[\]|\n]+)(?:\|((?:[^\[\]\n]|\[(?!\[)|\](?!\]))*))?\]\]([a-z]+)?/g;
   return text.replace(re, (whole, rawTarget: string, rawText: string | undefined, trail: string | undefined) => {
     const target = decodeHtmlEntities(st.unmark(rawTarget)).trim();
     const leadingColon = target.startsWith(':');
+    if (filesOnly) {
+      const t = leadingColon ? null : Title.newFromText(target);
+      if (!t || t.ns !== NS.FILE || t.isExternal) return whole;
+    }
 
     if (target.startsWith('#')) {
       st.links.push({ kind: 'anchor', href: '#' + anchorEncode(target.slice(1)) });
@@ -470,13 +536,14 @@ function doInternalLinks(text: string, st: ParserState): string {
       return '';
     }
 
-    let label = rawText !== undefined && rawText !== '' ? rawText : rawTarget.trim().replace(/^:/, '');
-    // [[File:...]] without media support: show the caption (last parameter) or the name.
-    if (!leadingColon && title.ns === NS.FILE && rawText !== undefined) {
-      const parts = rawText.split('|');
-      label = parts[parts.length - 1] || title.prefixedText;
+    if (!leadingColon && title.ns === NS.FILE && !title.isExternal) return imageLink(title, rawText, st) + (trail ?? '');
+    if (title.ns === NS.MEDIA) {
+      const label = rawText !== undefined && rawText !== '' ? parseInline(rawText, st) : escapeHtml(title.text);
+      st.media.push({ kind: 'media', title: Title.make(NS.FILE, title.dbKey), options: null, captionHtml: label + (trail ?? ''), captionText: '', link: null });
+      return st.mark(`${MARK}F${st.media.length - 1}${MARK}`);
     }
-    label += trail ?? '';
+
+    const label = (rawText !== undefined && rawText !== '' ? rawText : rawTarget.trim().replace(/^:/, '')) + (trail ?? '');
 
     if (title.isExternal) {
       st.links.push({ kind: 'interwiki', title, href: title.url() });

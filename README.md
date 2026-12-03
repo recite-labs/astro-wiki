@@ -22,6 +22,9 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   - `<nowiki>`, `<pre>`, leading-space pre, `<syntaxhighlight>`
   - `#REDIRECT` and behaviour switches (`__NOTOC__`, …)
   - signatures (`~~~~`) and the pipe trick on save
+  - images: `[[File:Name.png|thumb|left|200px|upright|alt=…|link=…|Caption]]` with MediaWiki's
+    `<figure typeof="mw:File/Thumb">` markup, inline images, `[[Media:…]]` links and file
+    redirects. A missing file links to the upload form.
 - Templates, through a preprocessor modelled on MediaWiki's `Preprocessor_Hash` and `PPFrame`:
   - transclusion: `{{Foo}}`, `{{Foo|a|name=b}}`, `{{:Main Page}}`, `{{User:X/sig}}`, redirects
     followed
@@ -100,6 +103,27 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 - Special:EditWatchlist removes titles; Special:EditWatchlist/raw edits the list as plain text.
   Moving a page keeps it on its watchers' lists.
 
+**Files**
+
+- Special:Upload stores files in Cloudflare R2. Uploading needs the `upload` right, which
+  autoconfirmed users and sysops have; replacing a file needs `reupload`.
+  - Only PNG, GIF, JPEG, WebP and SVG are accepted (`fileExtensions`), up to 10 MB
+    (`maxUploadSize`). The type is read from the content, which must match the extension.
+  - SVGs with scripts, event handlers, embedded HTML or references to other resources are
+    refused. Every file is served with `Content-Security-Policy: default-src 'none'; sandbox`, so a
+    file opened directly can't run anything either.
+  - Warnings, like MediaWiki: the name exists, the content duplicates another file, or a file
+    with that name was deleted. Uploads are rate-limited.
+- File pages show the file, its version history and the pages that use it (`imagelinks`).
+  Special:ListFiles lists every file, and Special:FilePath/Name redirects to it.
+- Each version is stored once in R2, named by its SHA-256, so old versions stay available.
+  URLs name a version (`/images/<hash>/<Name>`) and are cached for a year. `/images/<Name>`
+  redirects to the current version.
+- Deleting a file page archives the file and undeleting restores it. Moving a file page renames
+  the file, keeping the extension.
+- Thumbnails come from the Cloudflare Images binding when it's enabled (see below) and are cached
+  in R2. Without it, browsers scale the originals.
+
 **Accounts and permissions**
 
 - Accounts: sign up, log in and log out, change password, login throttling.
@@ -124,7 +148,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Watchlist, EditWatchlist, AbuseLog, Preferences, ChangeEmail, ConfirmEmail, PasswordReset, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
+RecentChanges, Watchlist, EditWatchlist, AbuseLog, Preferences, ChangeEmail, ConfirmEmail, PasswordReset, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Upload, ListFiles, FilePath, Search, Random, ListUsers,
 UserRights, Block, Unblock, BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -142,7 +166,8 @@ design system:
 
 ### Not implemented yet
 
-Lua modules (`{{#invoke:}}`), file uploads and images, moving subpages,
+Lua modules (`{{#invoke:}}`), `<gallery>`, non-image files (PDF, audio, video), reverting a file
+to an old version, moving subpages,
 skins and interface-language preferences, and the MediaWiki API (`api.php`).
 
 ## Run locally
@@ -159,14 +184,16 @@ Create an account. The first one becomes the administrator.
 
 **One click:** use the **Deploy to Cloudflare** button at the top of this README. Cloudflare copies
 the repository to your GitHub or GitLab account, creates the D1 database, runs `npm run build`,
-then `npm run deploy` (which applies the migrations and deploys the Worker). It sets up builds on
-every push, too. The button only works while this repository is public.
+then `npm run deploy` (which applies the migrations and deploys the Worker). It also creates the R2
+bucket for uploads (R2 has to be enabled on the account first, in the dashboard), and it sets up
+builds on every push. The button only works while this repository is public.
 
 **From the command line:**
 
 ```bash
 npx wrangler login
 npx wrangler d1 create astrowiki          # add the printed database_id to the DB entry in wrangler.jsonc
+npx wrangler r2 bucket create astrowiki-files
 npm run build
 npm run deploy                            # applies migrations, then deploys
 ```
@@ -185,6 +212,18 @@ Everything that would live in `LocalSettings.php` is in `src/wiki/config.ts`: si
 namespace name, group permissions, autoconfirm thresholds, sidebar, interwiki prefixes and password
 policy. Anonymous editing is off by default. Set `'*': { edit: true, createpage: true, createtalk: true }`
 to turn it on.
+
+### File uploads
+
+Uploads use the R2 bucket bound as `FILES` in `wrangler.jsonc`. To run without uploads, remove
+the `r2_buckets` entry: Special:Upload then explains that uploads are off, and pages show uploaded
+files as missing.
+
+Thumbnails: uncomment the `images` binding in `wrangler.jsonc` to resize images with
+[Cloudflare Images](https://developers.cloudflare.com/images/transform-images/bindings/). Each new
+thumbnail size counts as a transformation (the free allowance is 5,000 unique transformations a
+month). Thumbnails are stored in R2 after the first request. If the binding is missing or a
+transformation fails, the original file is sent and the browser scales it.
 
 ### Email
 
@@ -225,7 +264,7 @@ The provider is behind a small interface in `src/wiki/mail.ts`.
 ## Tests
 
 ```bash
-npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters, references (Vitest)
+npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters, references, images (Vitest)
 cp .dev.vars.example .dev.vars   # local mail goes to the mail_outbox table, which the e2e tests read
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
@@ -253,6 +292,8 @@ The end-to-end suite covers:
   out), change of address and notifications
 - anti-spam: the link blacklist, the new-account edit rate limit and the abuse log
 - watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
+- file uploads: permissions, type and SVG checks, the file page, thumbnails and inline images,
+  serving headers, new versions, delete and undelete, and moves
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -263,6 +304,9 @@ src/wiki/config.ts        LocalSettings equivalent
 src/wiki/preprocessor.ts  templates, parameters, parser functions, subst
 src/wiki/parser.ts        wikitext → HTML
 src/wiki/cite.ts          <ref> and <references /> (Cite)
+src/wiki/media.ts         [[File:…]] options, sizes and HTML (mediainfo.ts: file type sniffing, SVG checks)
+src/wiki/files.ts         uploads, R2 storage, serving and thumbnails, file pages
+src/pages/images/         the /images/… route
 src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
 src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollback, purge
 src/wiki/pageops.ts       move, delete and undelete

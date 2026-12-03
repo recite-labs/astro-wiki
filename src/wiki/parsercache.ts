@@ -10,7 +10,7 @@
 import type { DB, PageRow } from './db';
 import type { Heading, ParseOutput } from './parser';
 import { nowIso } from './time';
-import type { Title } from './title';
+import { NS, type Title } from './title';
 
 /** D1 rows are limited to 2 MB; very large pages are simply not cached. */
 const MAX_ENTRY = 1_500_000;
@@ -77,6 +77,10 @@ export function touchBacklinksStatements(db: DB, title: Title, existenceChanged:
         .prepare('UPDATE page SET page_touched = ? WHERE page_id IN (SELECT pl_from FROM pagelinks WHERE pl_namespace = ? AND pl_title = ?)')
         .bind(now, title.ns, title.dbKey),
     );
+    // A file page coming or going makes the file appear or disappear where it's used.
+    if (title.ns === NS.FILE) {
+      stmts.push(db.prepare('UPDATE page SET page_touched = ? WHERE page_id IN (SELECT il_from FROM imagelinks WHERE il_to = ?)').bind(now, title.dbKey));
+    }
   }
   return stmts;
 }
