@@ -135,6 +135,8 @@ export interface ListView extends ViewBase {
   form?: FormSpec;
   next?: { href: string; label: string } | null;
   empty?: string;
+  /** HTML shown after the list. */
+  after?: string;
 }
 
 /** Generic forms (login, block, user rights, …) built from a field list. */

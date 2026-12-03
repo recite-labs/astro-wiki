@@ -184,6 +184,9 @@ table.wikitable caption { font-weight: var(--font-weight-bold); }
 .noarticletext { padding: var(--spacing-50) 0; }
 .searchmatch { font-weight: var(--font-weight-bold); }
 .searchresult { color: var(--color-subtle); }
+.mw-search-namespaces { flex-basis: 100%; color: var(--color-subtle); }
+.mw-search-namespaces summary { cursor: pointer; }
+.mw-search-ns { display: inline-block; margin: var(--spacing-25) var(--spacing-75) 0 0; color: var(--color-base); }
 .mw-search-result-data { color: var(--color-subtle); font-size: var(--font-size-x-small); margin-bottom: var(--spacing-75); }
 
 /* Forms (Codex fields inside a simple card) */

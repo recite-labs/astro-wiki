@@ -16,6 +16,7 @@ import { escapeHtml } from './html';
 import { deleteLinksStatements } from './links';
 import { getRedirectTarget } from './parser';
 import { touchBacklinksStatements } from './parsercache';
+import { deleteSearchIndexStatement } from './search';
 import { formatTime, nowIso } from './time';
 import { NS, Title } from './title';
 import { can, editPermissionErrors, rightForLevel } from './user';
@@ -58,6 +59,7 @@ function deleteStatements(db: DB, page: PageRow, title: Title, actorId: number, 
     db.prepare('DELETE FROM revision WHERE rev_page = ?').bind(id),
     ...deleteLinksStatements(db, id),
     db.prepare('DELETE FROM parser_cache WHERE pc_page = ?').bind(id),
+    deleteSearchIndexStatement(db, id),
     db.prepare('DELETE FROM page_restrictions WHERE pr_page = ?').bind(id),
     db.prepare('DELETE FROM page WHERE page_id = ?').bind(id),
     logStatement(db, { type: 'delete', action: logAction, actorId, title, comment: reason }),

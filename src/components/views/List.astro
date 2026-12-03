@@ -15,3 +15,4 @@ const { view, ctx } = Astro.props;
   view.empty && <p class="empty">{view.empty}</p>
 )}
 {view.next && <p class="pager"><a href={view.next.href}>{view.next.label}</a></p>}
+{view.after && <div class="after" set:html={view.after} />}

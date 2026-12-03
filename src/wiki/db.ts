@@ -313,26 +313,6 @@ export async function getRandomPage(db: DB, ns = NS.MAIN): Promise<PageRow | nul
     .first<PageRow>();
 }
 
-export async function searchPages(db: DB, query: string, limit: number) {
-  const like = `%${query.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-  const titleLike = `%${query.replace(/ /g, '_').replace(/[\\%_]/g, (c) => (c === '_' ? '_' : '\\' + c))}%`;
-  const titles = await db
-    .prepare(
-      `SELECT page_namespace, page_title, page_len, page_touched FROM page
-       WHERE page_title LIKE ? ESCAPE '\\' AND page_is_redirect = 0 ORDER BY length(page_title) LIMIT ?`,
-    )
-    .bind(titleLike, limit)
-    .all<{ page_namespace: number; page_title: string; page_len: number; page_touched: string }>();
-  const text = await db
-    .prepare(
-      `SELECT page_namespace, page_title, page_len, page_touched, rev_content FROM page JOIN revision ON rev_id = page_latest
-       WHERE rev_content LIKE ? ESCAPE '\\' AND page_is_redirect = 0 LIMIT ?`,
-    )
-    .bind(like, limit)
-    .all<{ page_namespace: number; page_title: string; page_len: number; page_touched: string; rev_content: string }>();
-  return { titles: titles.results, text: text.results };
-}
-
 // ---- Users ----------------------------------------------------------------------------------
 
 export async function getUserByName(db: DB, name: string): Promise<UserRow | null> {

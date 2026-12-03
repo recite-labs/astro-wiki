@@ -6,7 +6,7 @@ import { config } from './config';
 import type { Ctx } from './context';
 import {
   countUsers, getActiveBlock, getActorByName, getAllPages, getLogs, getOrCreateActor, getProtectedPages,
-  getRandomPage, getRecentChanges, type ChangeRow, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist, searchPages,
+  getRandomPage, getRecentChanges, type ChangeRow, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist,
 } from './db';
 import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
 import { escapeAttr, escapeHtml } from './html';
@@ -14,6 +14,7 @@ import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { movePageSpecial, undeleteSpecial } from './pageops';
+import { buildMatch, searchText } from './search';
 import { getWatchedTitles, markAllSeen, removeFromWatchlist, replaceWatchlist } from './watchlist';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
@@ -427,6 +428,7 @@ const randomPage: Handler = async (ctx) => {
   return ctx.redirect(t.url());
 };
 
+/** Special:Search: "Go" to an exact title, else ranked full-text results (FTS5). */
 const search: Handler = async (ctx) => {
   const q = (ctx.param('search') ?? '').trim();
   const fulltext = ctx.param('fulltext') !== null;
@@ -434,16 +436,25 @@ const search: Handler = async (ctx) => {
     const t = Title.newFromText(q);
     if (t && (t.isSpecial || (await pagesExist(ctx.db, [t])).has(t.key))) return ctx.redirect(t.url());
   }
+  const allNs = Object.keys(NAMESPACE_NAMES).map(Number).filter((n) => n >= 0);
+  let namespaces = allNs.filter((n) => ctx.param(`ns${n}`) === '1');
+  if (!namespaces.length) namespaces = [NS.MAIN];
+  const limit = Math.min(Math.max(Number(ctx.param('limit')) || 20, 1), 100);
+  const offset = Math.max(Number(ctx.param('offset')) || 0, 0);
+  const nsBoxes = allNs
+    .map((n) => `<label class="mw-search-ns"><input type="checkbox" name="ns${n}" value="1"${namespaces.includes(n) ? ' checked' : ''}> ${escapeHtml(n === NS.MAIN ? '(Main)' : NAMESPACE_NAMES[n].replace(/_/g, ' '))}</label>`)
+    .join(' ');
   const form: FormSpec = {
     method: 'get', action: specialPage('Search').url(), submit: 'Search', inline: true,
     fields: [
       { type: 'text', name: 'search', label: 'Search', value: q, autofocus: true },
       { type: 'hidden', name: 'fulltext', value: '1' },
+      { type: 'html', name: 'namespaces', html: `<details class="mw-search-namespaces"><summary>Search in namespaces</summary>${nsBoxes}</details>` },
     ],
   };
-  if (!q) return { kind: 'list', heading: 'Search', title: specialPage('Search'), action: 'special', items: [], form, empty: '' };
+  const base = { kind: 'list' as const, title: specialPage('Search'), action: 'special' as const, form, noindex: true };
+  if (!q) return { ...base, heading: 'Search', items: [], empty: '' };
 
-  const { titles, text } = await searchPages(ctx.db, q, 50);
   const exact = Title.newFromText(q);
   let intro = '';
   if (exact && exact.canExist) {
@@ -452,30 +463,39 @@ const search: Handler = async (ctx) => {
       ? `<p class="mw-search-exists">There is a page named "${link(exact)}" on this wiki.</p>`
       : `<p class="mw-search-createlink">Create the page "<a href="${escapeAttr(exact.url({ action: 'edit' }))}" class="new">${escapeHtml(exact.prefixedText)}</a>" on this wiki!</p>`;
   }
-  const seen = new Set<string>();
-  const items: string[] = [];
-  const lower = q.toLowerCase();
-  for (const r of [...titles, ...text]) {
-    const t = Title.make(r.page_namespace, r.page_title);
-    if (seen.has(t.key)) continue;
-    seen.add(t.key);
-    let snippet = '';
-    if ('rev_content' in r) {
-      const content = r.rev_content as string;
-      const i = content.toLowerCase().indexOf(lower);
-      if (i !== -1) {
-        const start = Math.max(0, i - 80);
-        const piece = content.slice(start, i + q.length + 80);
-        const esc = escapeHtml(piece);
-        const re = new RegExp(escapeHtml(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-        snippet = `<div class="searchresult">${start > 0 ? '…' : ''}${esc.replace(re, (m) => `<span class="searchmatch">${m}</span>`)}…</div>`;
-      }
-    }
-    items.push(
-      `<div class="mw-search-result-heading">${link(t)}</div>${snippet}<div class="mw-search-result-data">${(r.page_len / 1024).toFixed(1)} KB - ${escapeHtml(formatTime(r.page_touched))}</div>`,
-    );
+  const match = buildMatch(q);
+  if (!match) return { ...base, heading: 'Search results', items: [], intro, empty: 'The search query has no words to search for.' };
+  let result: Awaited<ReturnType<typeof searchText>>;
+  try {
+    result = await searchText(ctx.db, match, { namespaces, limit, offset });
+  } catch (e) {
+    console.error('search failed', q, e);
+    return { ...base, heading: 'Search results', items: [], intro, empty: 'An error has occurred while searching. Please try a different query.' };
   }
-  return { kind: 'list', heading: 'Search results', title: specialPage('Search'), action: 'special', items, form, intro, empty: 'There were no results matching the query.', noindex: true };
+  const items = result.hits.map((h) => {
+    const t = Title.make(h.page_namespace, h.page_title);
+    const name = (t.nsText ? escapeHtml(t.nsText.replace(/_/g, ' ')) + ':' : '') + h.titleHtml;
+    return (
+      `<div class="mw-search-result-heading"><a href="${escapeAttr(t.url())}" title="${escapeAttr(t.prefixedText)}">${name}</a></div>` +
+      (h.snippet ? `<div class="searchresult">${h.snippet}</div>` : '') +
+      `<div class="mw-search-result-data">${(h.page_len / 1024).toFixed(1)} KB - ${escapeHtml(formatTime(h.page_touched))}</div>`
+    );
+  });
+  const pageUrl = (o: number) =>
+    specialPage('Search').url({ search: q, fulltext: 1, limit, offset: o, ...Object.fromEntries(namespaces.map((n) => [`ns${n}`, 1])) });
+  if (result.total) {
+    intro += `<p class="results-info">Results <b>${offset + 1} – ${offset + result.hits.length}</b> of <b>${result.total}</b></p>`;
+  }
+  const prev = offset > 0 ? `<a href="${escapeAttr(pageUrl(Math.max(0, offset - limit)))}" class="mw-prevlink">previous ${limit}</a>` : `previous ${limit}`;
+  const nextLink = offset + limit < result.total ? `<a href="${escapeAttr(pageUrl(offset + limit))}" class="mw-nextlink">next ${limit}</a>` : `next ${limit}`;
+  return {
+    ...base,
+    heading: 'Search results',
+    items,
+    intro,
+    empty: 'There were no results matching the query.',
+    after: result.total > limit ? `<p class="mw-search-pager">View (${prev} | ${nextLink})</p>` : undefined,
+  };
 };
 
 const listUsersPage: Handler = async (ctx) => {

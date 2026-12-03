@@ -10,6 +10,7 @@ import {
 import { categoryInfo, categoryListing } from './category';
 import { diffRows, merge3 } from './diff';
 import { linkDataFromParse, linksUpdateStatements } from './links';
+import { searchIndexStatements } from './search';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
 import { deletedNotice } from './pageops';
@@ -34,7 +35,8 @@ export async function render(ctx: Ctx, text: string, title: Title, editSections:
 }
 
 /**
- * After a save (or for Special:RefreshLinks): parse the revision once and update the link tables.
+ * After a save (or for Special:RefreshLinks): parse the revision once and update the link tables
+ * and the search index.
  * Failures are logged, never shown to the editor: the edit itself has already been saved.
  */
 export async function updatePageLinks(
@@ -50,6 +52,8 @@ export async function updatePageLinks(
     const out = await render(ctx, text, title, true);
     await ctx.db.batch([
       ...linksUpdateStatements(ctx.db, pageId, revId, title, linkDataFromParse(title, out)),
+      // MediaWiki's SearchUpdate.
+      ...searchIndexStatements(ctx.db, pageId, revId, title, text),
       // Pages that transclude this one (or link to it, if it was just created) must re-render.
       ...(opts.touchBacklinks === false ? [] : touchBacklinksStatements(ctx.db, title, !!opts.created)),
     ]);

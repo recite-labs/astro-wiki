@@ -599,6 +599,58 @@ await step('watchlist: watch star, unseen changes, edit and raw editor', async (
   assert.equal(await anon.locator('#ca-watch, #ca-unwatch').count(), 0);
 });
 
+await step('full-text search: stemming, highlights, intitle:, namespaces, paging, deletions', async () => {
+  const word = `zyx${run}`;
+  const search = async (q, extra = '') => {
+    await anon.goto(`${BASE}/wiki/Special:Search?search=${encodeURIComponent(q)}&fulltext=1${extra}`);
+    return anon.locator('.mw-search-result-heading a');
+  };
+  await edit(a, `Search alpha ${run}`, `The quick '''foxes''' were running through the ${word} forest. [[Category:Search ${run}]]`);
+  await edit(a, `Search beta ${run}`, `Another ${word} page, about [[Search alpha ${run}|alpha]].`);
+  await edit(a, `Search gamma ${word}`, 'Only the title has the word.');
+  await edit(a, `Help:Search help ${run}`, `Help text with ${word}.`);
+  // Word forms match ("run" finds "running"), and the match is highlighted.
+  let hits = await search(`run fox ${word}`);
+  assert.equal(await hits.count(), 1);
+  assert.equal(await hits.first().getAttribute('title'), `Search alpha ${run}`);
+  assert.match(await anon.innerHTML('.searchresult'), /<span class="searchmatch">running<\/span>/);
+  // Title matches rank first.
+  hits = await search(word);
+  assert.equal(await hits.count(), 3);
+  assert.equal(await hits.first().getAttribute('title'), `Search gamma ${word}`);
+  assert.match(await anon.textContent('.results-info'), /Results 1 – 3 of 3/);
+  // intitle:, exclusions, namespaces.
+  hits = await search(`intitle:${word}`);
+  assert.equal(await hits.count(), 1);
+  hits = await search(`${word} -forest`);
+  assert.equal(await hits.count(), 2);
+  hits = await search(word, '&ns12=1');
+  assert.equal(await hits.count(), 1);
+  assert.equal(await hits.first().getAttribute('title'), `Help:Search help ${run}`);
+  // Paging.
+  hits = await search(word, '&limit=2');
+  assert.equal(await hits.count(), 2);
+  await anon.click('.mw-nextlink');
+  await anon.waitForLoadState();
+  assert.equal(await anon.locator('.mw-search-result-heading a').count(), 1);
+  // FTS5 syntax in the query is harmless.
+  const odd = await anon.goto(`${BASE}/wiki/Special:Search?search=${encodeURIComponent(`${word} OR NEAR( "unclosed`)}&fulltext=1`);
+  assert.equal(odd.status(), 200);
+  assert.match(await anon.textContent('#bodyContent'), /There were no results|Results/);
+  // Moved pages are found under their new title; deleted pages disappear.
+  await a.goto(`${BASE}/wiki/Special:MovePage/${encodeURIComponent(`Search beta ${run}`)}`);
+  await a.fill('input[name=wpNewTitle]', `Search delta ${run}`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  hits = await search(`intitle:delta ${word}`);
+  assert.equal(await hits.count(), 1);
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(`Search delta ${run}`)}&action=delete`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  hits = await search(word);
+  assert.equal(await hits.count(), 2);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

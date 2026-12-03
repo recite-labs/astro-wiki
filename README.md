@@ -72,6 +72,19 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 - Special:RefreshLinks (sysops) rebuilds the tables in batches. Run it once after upgrading a wiki
   created before the link tables existed.
 
+**Search**
+
+- Special:Search uses a SQLite FTS5 index (`searchindex`) with the porter stemmer, so "run" also
+  finds "running". Results are ranked with `bm25()`, with titles counting ten times as much as the
+  text, and show highlighted snippets.
+- Queries support "quoted phrases", `prefix*`, `-exclusions` and `intitle:`, plus namespace
+  checkboxes (`ns0=1&ns12=1`) and paging (`limit`, `offset`). Any other FTS5 syntax is quoted, so a
+  query can't cause an error. "Go" still jumps straight to an exact title match.
+- The index stores cleaned page text (no markup) and is updated after every save, move, deletion
+  and undeletion. Special:RefreshLinks rebuilds it.
+- D1 supports FTS5, but `wrangler d1 export` can't export virtual tables. Drop `searchindex` before
+  exporting, then recreate it with migration 0006 and Special:RefreshLinks.
+
 **Watchlists**
 
 - A ☆/★ tab (a plain form, no JavaScript) and `action=watch` / `action=unwatch` watch a page together
@@ -162,7 +175,7 @@ to turn it on.
 ## Tests
 
 ```bash
-npm test                    # parser, templates, sanitizer, sections, titles (Vitest)
+npm test                    # parser, templates, sanitizer, sections, titles, search (Vitest)
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
 ```
@@ -183,6 +196,7 @@ The end-to-end suite covers:
 - category listings, sort keys and hidden categories
 - undo and rollback
 - moving (with talk page, over a redirect, delete-and-move), deleting and undeleting
+- full-text search: stemming, highlighting, `intitle:`, namespaces, paging and deleted pages
 - watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
 - login throttling, logging out and logging back in
 
@@ -197,6 +211,7 @@ src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
 src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollback, purge
 src/wiki/pageops.ts       move, delete and undelete
 src/wiki/watchlist.ts     watchlist storage and notifications
+src/wiki/search.ts        full-text index (FTS5), query parsing and ranked results
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries
