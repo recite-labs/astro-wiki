@@ -298,6 +298,8 @@ export interface PreprocessOptions {
 
 export interface PreprocessResult {
   text: string;
+  /** Page properties set by magic words: defaultsort, displaytitle. */
+  properties: Record<string, string>;
   /** Pages transcluded (including missing ones). */
   templates: Title[];
   /** Warnings about limits that were hit. */
@@ -358,6 +360,7 @@ export class Preprocessor {
   private includeSize = 0;
   private expandDepth = 0;
   readonly warnings = new Set<string>();
+  readonly properties: Record<string, string> = {};
 
   constructor(readonly opts: PreprocessOptions) {}
 
@@ -367,7 +370,7 @@ export class Preprocessor {
     const frame: Frame = { title: null, args: new Map(), depth: 0, parent: null };
     await this.prefetch(tree);
     const out = await this.expand(tree, frame, 'full');
-    return { text: out, templates: [...this.used.values()], warnings: [...this.warnings] };
+    return { text: out, properties: this.properties, templates: [...this.used.values()], warnings: [...this.warnings] };
   }
 
   /** Expand only {{subst:…}} calls, leaving the rest of the source as it was. */
@@ -539,7 +542,10 @@ export class Preprocessor {
       const prefix = name.slice(0, colon).trim();
       const first = name.slice(colon + 1).trim();
       const args = node.parts.slice(1).map((p) => this.fnArg(p, frame, mode));
-      if (NO_OUTPUT.has(prefix)) return '';
+      if (NO_OUTPUT.has(prefix)) {
+        if (mode === 'full') this.properties[prefix === 'DISPLAYTITLE' ? 'displaytitle' : 'defaultsort'] = first;
+        return '';
+      }
       if (own(TITLE_VARIABLES, prefix)) {
         const t = Title.newFromText(first);
         return t ? escapeWikiText(TITLE_VARIABLES[prefix](t)) : '';

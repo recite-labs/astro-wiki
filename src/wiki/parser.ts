@@ -42,6 +42,10 @@ export interface Heading {
 export interface ParseOutput {
   html: string;
   categories: Title[];
+  /** Explicit sort keys from [[Category:X|key]], by category DB key. */
+  categorySortKeys: Record<string, string>;
+  /** Page properties (page_props): defaultsort, displaytitle and behaviour switches like hiddencat. */
+  properties: Record<string, string>;
   redirect: Title | null;
   headings: Heading[];
   /** Titles linked from the page. */
@@ -60,6 +64,9 @@ const BEHAVIOR_SWITCHES = [
   'HIDDENCAT', 'NOCONTENTCONVERT', 'NOCC', 'NOTITLECONVERT', 'NOTC', 'INDEX', 'NOINDEX',
   'STATICREDIRECT', 'DISAMBIG', 'EXPECTUNUSEDCATEGORY',
 ];
+
+/** Behaviour switches stored as page properties (MediaWiki's page_props). */
+const PAGE_PROP_SWITCHES = new Set(['HIDDENCAT', 'NOINDEX', 'INDEX', 'NEWSECTIONLINK', 'NONEWSECTIONLINK', 'NOTOC', 'NOEDITSECTION', 'NOGALLERY', 'DISAMBIG', 'EXPECTUNUSEDCATEGORY', 'STATICREDIRECT']);
 
 const REDIRECT_RE = /^\s*#REDIRECT\s*:?\s*\[\[([^\[\]|\n]+)(?:\|[^\[\]\n]*)?\]\]/i;
 
@@ -82,6 +89,7 @@ class ParserState {
   links: LinkRecord[] = [];
   flags = new Set<string>();
   categories: Title[] = [];
+  categorySortKeys: Record<string, string> = {};
   externalLinkCount = 0;
 
   /**
@@ -206,6 +214,11 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   return {
     html: text.trim(),
     categories: st.categories,
+    categorySortKeys: st.categorySortKeys,
+    properties: {
+      ...pre.properties,
+      ...Object.fromEntries([...st.flags].filter((f) => PAGE_PROP_SWITCHES.has(f)).map((f) => [f.toLowerCase(), ''])),
+    },
     redirect,
     headings,
     links: dedupeTitles(internal),
@@ -437,7 +450,10 @@ function doInternalLinks(text: string, st: ParserState): string {
     if (!title) return whole;
 
     if (!leadingColon && title.ns === NS.CATEGORY && !title.isExternal) {
-      st.categories.push(Title.make(title.ns, title.dbKey));
+      if (!st.categories.some((c) => c.dbKey === title.dbKey)) st.categories.push(Title.make(title.ns, title.dbKey));
+      if (rawText !== undefined && rawText.trim() !== '') {
+        st.categorySortKeys[title.dbKey] = decodeHtmlEntities(stripTags(st.unmark(rawText))).trim();
+      }
       return '';
     }
 

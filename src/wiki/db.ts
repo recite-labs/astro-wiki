@@ -177,7 +177,7 @@ export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
-export type SaveResult = { status: 'saved'; revId: number; created: boolean } | { status: 'nochange' } | { status: 'conflict' };
+export type SaveResult = { status: 'saved'; revId: number; pageId: number; created: boolean } | { status: 'nochange' } | { status: 'conflict' };
 
 /**
  * Save a new revision atomically. `baseRevId` is the page_latest the editor started from (0 for a
@@ -226,7 +226,7 @@ export async function saveRevision(
   if (opts.userId) {
     await db.prepare('UPDATE user SET user_editcount = user_editcount + 1 WHERE user_id = ?').bind(opts.userId).run();
   }
-  return { status: 'saved', revId: page!.page_latest, created: opts.baseRevId === 0 };
+  return { status: 'saved', revId: page!.page_latest, pageId: page!.page_id, created: opts.baseRevId === 0 };
 }
 
 export interface HistoryRow extends RevisionRow {

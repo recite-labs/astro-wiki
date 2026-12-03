@@ -10,6 +10,8 @@ import {
 } from './db';
 import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
 import { escapeAttr, escapeHtml } from './html';
+import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
+import { updatePageLinks } from './actions';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, Title } from './title';
 import { can } from './user';
@@ -650,6 +652,116 @@ const myPage = (target: 'page' | 'talk' | 'contribs'): Handler => async (ctx) =>
   return ctx.redirect(t.url());
 };
 
+
+// ---- Link tables: WhatLinksHere, maintenance reports, RefreshLinks ----------------------------
+
+const whatLinksHere: Handler = async (ctx, sub) => {
+  const targetText = (sub || ctx.param('target') || '').trim();
+  const target = targetText ? Title.newFromText(targetText) : null;
+  const nsParam = ctx.param('namespace');
+  const namespace = nsParam !== null && nsParam !== '' ? Number(nsParam) : null;
+  const hide = (k: string) => ctx.param(k) === '1';
+  const form: FormSpec = {
+    method: 'get', action: specialPage('WhatLinksHere').url(), submit: 'Go', inline: true,
+    fields: [
+      { type: 'text', name: 'target', label: 'Page', value: target?.prefixedText ?? targetText, required: true },
+      { type: 'select', name: 'namespace', label: 'Namespace', value: nsParam ?? '', options: namespaceOptions(true) },
+      { type: 'checkbox', name: 'hidelinks', label: 'Hide links', checked: hide('hidelinks'), value: '1' },
+      { type: 'checkbox', name: 'hidetrans', label: 'Hide transclusions', checked: hide('hidetrans'), value: '1' },
+      { type: 'checkbox', name: 'hideredirs', label: 'Hide redirects', checked: hide('hideredirs'), value: '1' },
+    ],
+  };
+  const base: Omit<ListView, 'heading' | 'items'> = { kind: 'list', title: specialPage('WhatLinksHere', target?.prefixedText), action: 'special', form, noindex: true };
+  if (!target || !target.canExist) {
+    return { ...base, heading: 'What links here', items: [], empty: targetText ? 'Invalid title.' : '' };
+  }
+  const limit = 100;
+  const from = Number(ctx.param('from')) || 0;
+  const rows = await getBacklinks(ctx.db, target, {
+    links: !hide('hidelinks'), transclusions: !hide('hidetrans'), redirects: !hide('hideredirs'), namespace, from, limit: limit + 1,
+  });
+  const items = rows.slice(0, limit).map((r) => {
+    const t = Title.make(r.page_namespace, r.page_title);
+    const notes = [r.is_redirect ? 'redirect page' : '', r.is_transclusion ? 'transclusion' : '', r.is_link && (r.is_redirect || r.is_transclusion) ? 'link' : '']
+      .filter(Boolean)
+      .join(' + ');
+    const a = `<a href="${escapeAttr(t.url(r.page_is_redirect ? { redirect: 'no' } : undefined))}"${r.page_is_redirect ? ' class="mw-redirect"' : ''}>${escapeHtml(t.prefixedText)}</a>`;
+    return `${a}${notes ? ` (${notes})` : ''} <span class="mw-whatlinkshere-tools">(${link(specialPage('WhatLinksHere', t.prefixedText), '← links')})</span>`;
+  });
+  const keep = (extra: Record<string, string | number>) => {
+    const q: Record<string, string | number> = { target: target.prefixedText, ...extra };
+    if (nsParam) q.namespace = nsParam;
+    for (const k of ['hidelinks', 'hidetrans', 'hideredirs']) if (hide(k)) q[k] = 1;
+    return q;
+  };
+  return {
+    ...base,
+    heading: `Pages that link to "${target.prefixedText}"`,
+    intro: `<p>The following pages link to ${link(target)}:</p>`,
+    items,
+    empty: `No pages link to ${escapeHtml(target.prefixedText)}.`,
+    next: rows.length > limit ? { href: specialPage('WhatLinksHere').url(keep({ from: rows[limit].page_id })), label: `Next ${limit}` } : null,
+  };
+};
+
+const wantedPage = (kind: 'pages' | 'templates' | 'categories', name: string, heading: string, unit: string): Handler => async (ctx) => {
+  const limit = 100;
+  const offset = Number(ctx.param('offset')) || 0;
+  const rows = await getWanted(ctx.db, kind, limit + 1, offset);
+  const items = rows.slice(0, limit).map((r) => {
+    const t = Title.make(r.namespace, r.title);
+    const red = `<a href="${escapeAttr(t.url({ action: 'edit', redlink: 1 }))}" class="new" title="${escapeAttr(t.prefixedText + ' (page does not exist)')}">${escapeHtml(t.prefixedText)}</a>`;
+    return `${red} (${link(specialPage('WhatLinksHere', t.prefixedText), `${r.n} ${r.n === 1 ? unit : unit + 's'}`)})`;
+  });
+  return {
+    kind: 'list', heading, title: specialPage(name), action: 'special', items, empty: 'There are no results for this report.',
+    intro: '<p>The following pages are linked to but do not exist, most-wanted first.</p>',
+    next: rows.length > limit ? { href: specialPage(name).url({ offset: offset + limit }), label: `Next ${limit}` } : null,
+  };
+};
+
+const lonelyPage = (kind: 'uncategorized' | 'deadend', name: string, heading: string, intro: string): Handler => async (ctx) => {
+  const limit = 200;
+  const offset = Number(ctx.param('offset')) || 0;
+  const ns = Number(ctx.param('namespace') ?? 0) || 0;
+  const rows = await getLonelyPages(ctx.db, kind, ns, limit + 1, offset);
+  return {
+    kind: 'list', heading, title: specialPage(name), action: 'special', columns: true, intro: `<p>${intro}</p>`,
+    items: rows.slice(0, limit).map((r) => link(Title.make(r.page_namespace, r.page_title))),
+    empty: 'There are no results for this report.',
+    next: rows.length > limit ? { href: specialPage(name).url({ offset: offset + limit, namespace: ns }), label: `Next ${limit}` } : null,
+  };
+};
+
+/** Rebuild the link tables for every page, a batch per request (like refreshLinks.php). */
+const refreshLinks: Handler = async (ctx) => {
+  if (!can(ctx.user, 'refreshlinks')) return errorView('Permission error', 'You do not have permission to rebuild the link tables.', 403, specialPage('RefreshLinks'));
+  const batch = 20;
+  const intro = '<p>Rebuilds the link tables (links, transclusions, categories, redirects and page properties) for every page. Run it once after upgrading from a version without link tables, or after changing templates that many pages use.</p>';
+  const formFor = (from: number, submit: string): FormSpec => ({
+    method: 'post', action: specialPage('RefreshLinks').url(), submit,
+    fields: [{ type: 'hidden', name: 'from', value: String(from) }],
+  });
+  if (!ctx.isPost) return formView(ctx, 'RefreshLinks', 'Refresh links', formFor(0, 'Start'), { intro });
+  if (!ctx.tokenOk()) return formView(ctx, 'RefreshLinks', 'Refresh links', formFor(0, 'Start'), { intro, errors: ['Your session expired. Please try again.'] });
+
+  const from = Number(ctx.param('from')) || 0;
+  const pages = await getPagesFrom(ctx.db, from, batch + 1);
+  for (const p of pages.slice(0, batch)) {
+    await updatePageLinks(ctx, Title.make(p.page_namespace, p.page_title), p.page_id, p.page_latest, p.rev_content);
+  }
+  const total = (await ctx.db.prepare('SELECT count(*) AS n, max(page_id) AS last FROM page').first<{ n: number; last: number }>()) ?? { n: 0, last: 0 };
+  const done = pages.length <= batch;
+  const lastId = pages.slice(0, batch).at(-1)?.page_id ?? from;
+  if (done) {
+    return formView(ctx, 'RefreshLinks', 'Refresh links', null, { intro, success: `Done. Link tables are up to date for all ${total.n.toLocaleString('en-US')} pages.` });
+  }
+  return formView(ctx, 'RefreshLinks', 'Refresh links', formFor(pages[batch].page_id, 'Continue'), {
+    intro,
+    success: `Processed pages up to ID ${lastId} of ${total.last}. Continue with the next batch.`,
+  });
+};
+
 export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'UserLogin', heading: 'Log in', group: 'Login / create account', handler: userLogin, public: true },
   { name: 'CreateAccount', heading: 'Create account', group: 'Login / create account', handler: createAccount, public: true },
@@ -659,6 +771,13 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'Log', heading: 'Logs', group: 'Recent changes and logs', handler: logPage },
   { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
   { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },
+  { name: 'WhatLinksHere', heading: 'What links here', group: 'Page tools', handler: whatLinksHere },
+  { name: 'WantedPages', heading: 'Wanted pages', group: 'Maintenance reports', handler: wantedPage('pages', 'WantedPages', 'Wanted pages', 'link') },
+  { name: 'WantedTemplates', heading: 'Wanted templates', group: 'Maintenance reports', handler: wantedPage('templates', 'WantedTemplates', 'Wanted templates', 'transclusion') },
+  { name: 'WantedCategories', heading: 'Wanted categories', group: 'Maintenance reports', handler: wantedPage('categories', 'WantedCategories', 'Wanted categories', 'member') },
+  { name: 'UncategorizedPages', heading: 'Uncategorized pages', group: 'Maintenance reports', handler: lonelyPage('uncategorized', 'UncategorizedPages', 'Uncategorized pages', 'The following pages are not in any category.') },
+  { name: 'DeadendPages', heading: 'Dead-end pages', group: 'Maintenance reports', handler: lonelyPage('deadend', 'DeadendPages', 'Dead-end pages', 'The following pages do not link to other pages in this wiki.') },
+  { name: 'RefreshLinks', heading: 'Refresh links', group: 'Wiki data and tools', handler: refreshLinks, restricted: (c) => can(c.user, 'refreshlinks') },
   { name: 'Random', heading: 'Random page', group: 'Lists of pages', handler: randomPage },
   { name: 'Search', heading: 'Search', group: 'Lists of pages', handler: search },
   { name: 'ListUsers', heading: 'User list', group: 'Users and rights', handler: listUsersPage },

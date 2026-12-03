@@ -296,6 +296,36 @@ await step('templates: parameters, parser functions, noinclude, subst and red li
   assert.match(await a.textContent('.mw-parser-output'), /Howdy, Astro\./);
 });
 
+await step('link tables: WhatLinksHere, wanted pages, RefreshLinks', async () => {
+  const wlh = async (target) => {
+    await a.goto(`${BASE}/wiki/Special:WhatLinksHere/${encodeURIComponent(target.replace(/ /g, '_'))}`);
+    return a.textContent('#bodyContent');
+  };
+  assert.match(await wlh(`Template:Greet ${run}`), new RegExp(`Uses template ${run} \\(transclusion\\)`));
+  assert.match(await wlh('Main Page'), new RegExp(page1));
+  await a.goto(`${BASE}/wiki/Special:WantedPages`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`Nonexistent ${run} \\(1 link\\)`));
+  await a.goto(`${BASE}/wiki/Special:WantedTemplates`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`Template:Missing template ${run}`));
+  await edit(a, `Cat member ${run}`, `In a category. [[Category:Wanted cat ${run}]]`);
+  await a.goto(`${BASE}/wiki/Special:WantedCategories`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`Category:Wanted cat ${run} \\(1 member\\)`));
+  // Sidebar link from an article.
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`);
+  assert.equal(await a.locator('a:text("What links here")').count(), 1);
+  // RefreshLinks runs in batches until done; ordinary users can't use it.
+  await anon.goto(`${BASE}/wiki/Special:RefreshLinks`);
+  assert.match(await anon.textContent('#bodyContent'), /do not have permission/);
+  await a.goto(`${BASE}/wiki/Special:RefreshLinks`);
+  for (let i = 0; i < 20; i++) {
+    await a.click('button.cdx-button--weight-primary');
+    await a.waitForLoadState();
+    if (/Done\./.test(await a.textContent('#bodyContent'))) break;
+  }
+  assert.match(await a.textContent('.cdx-message--success'), /Done\. Link tables are up to date/);
+  assert.match(await wlh(`Template:Greet ${run}`), new RegExp(`Uses template ${run}`));
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

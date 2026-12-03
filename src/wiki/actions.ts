@@ -8,6 +8,7 @@ import {
   getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
 import { diffRows } from './diff';
+import { linkDataFromParse, updateLinks } from './links';
 import { logListHtml, userLinkHtml } from './format';
 import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform } from './parser';
@@ -26,6 +27,21 @@ export async function render(ctx: Ctx, text: string, title: Title, editSections:
     fetchTemplates: (titles) => getPageTexts(ctx.db, titles),
     server: ctx.url.origin,
   });
+}
+
+/**
+ * After a save (or for Special:RefreshLinks): parse the revision once and update the link tables.
+ * Failures are logged, never shown to the editor: the edit itself has already been saved.
+ */
+export async function updatePageLinks(ctx: Ctx, title: Title, pageId: number, revId: number, text: string) {
+  try {
+    const out = await render(ctx, text, title, true);
+    await updateLinks(ctx.db, pageId, revId, title, linkDataFromParse(title, out));
+    return out;
+  } catch (e) {
+    console.error('links update failed', title.prefixedText, e);
+    return null;
+  }
 }
 
 /** MediaWiki's pre-save transform: {{subst:}} first, then signatures and the pipe trick. */
@@ -357,6 +373,8 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
       status: 409,
     };
   }
+
+  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, fullText);
 
   let anchor = '';
   if (sectionNum !== null) {

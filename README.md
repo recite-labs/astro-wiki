@@ -45,6 +45,15 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 - MediaWiki URLs: `/wiki/Title` and `/w/index.php?title=…&action=edit|history|raw|protect`, plus
   `&diff=…&oldid=…`.
 
+**Link tables**
+
+- `pagelinks`, `templatelinks`, `categorylinks`, `redirect` and `page_props` are updated on every
+  save, like MediaWiki's LinksUpdate.
+- Special:WhatLinksHere (links, transclusions and redirects), WantedPages, WantedTemplates,
+  WantedCategories, UncategorizedPages and DeadendPages.
+- Special:RefreshLinks (sysops) rebuilds the tables in batches. Run it once after upgrading a wiki
+  created before the link tables existed.
+
 **Accounts and permissions**
 
 - Accounts: sign up, log in and log out, change password, login throttling.
@@ -60,7 +69,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Contributions, AllPages, Search, Random, ListUsers, UserRights, Block, Unblock,
+RecentChanges, Contributions, AllPages, WhatLinksHere, Search, Random, ListUsers, UserRights, Block, Unblock,
 BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -143,6 +152,7 @@ The end-to-end suite covers:
 - protection, blocks and user rights
 - CSRF and XSS attempts
 - redirects, search and special pages
+- link tables: WhatLinksHere, wanted pages and categories, RefreshLinks
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -157,6 +167,7 @@ src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries
+src/wiki/links.ts         link tables (LinksUpdate) and their reports
 src/wiki/auth.ts          passwords, sessions, CSRF, login throttle
 src/wiki/user.ts          rights and edit permission checks
 src/components/           the skin and view components (src/components/cdx: Codex wrappers)

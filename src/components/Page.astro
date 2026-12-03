@@ -165,6 +165,7 @@ const editSuffix = view.kind === 'edit' && !view.errors.length && view.section ?
             <nav>
               <h3>Tools</h3>
               <ul>
+                <li><a href={specialPage('WhatLinksHere', title.prefixedText).url()}>What links here</a></li>
                 <li><a href={specialPage('Log').url({ page: title.prefixedText })}>Page logs</a></li>
                 {view.pageExists !== false && <li><a href={title.url({ action: 'raw' })}>Raw wikitext</a></li>}
                 {view.kind === 'article' && <li><a href={title.url({ oldid: view.revision.id })}>Permanent link</a></li>}
