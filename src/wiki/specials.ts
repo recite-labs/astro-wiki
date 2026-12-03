@@ -748,7 +748,7 @@ const refreshLinks: Handler = async (ctx) => {
   const from = Number(ctx.param('from')) || 0;
   const pages = await getPagesFrom(ctx.db, from, batch + 1);
   for (const p of pages.slice(0, batch)) {
-    await updatePageLinks(ctx, Title.make(p.page_namespace, p.page_title), p.page_id, p.page_latest, p.rev_content);
+    await updatePageLinks(ctx, Title.make(p.page_namespace, p.page_title), p.page_id, p.page_latest, p.rev_content, { touchBacklinks: false });
   }
   const total = (await ctx.db.prepare('SELECT count(*) AS n, max(page_id) AS last FROM page').first<{ n: number; last: number }>()) ?? { n: 0, last: 0 };
   const done = pages.length <= batch;

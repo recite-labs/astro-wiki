@@ -4,14 +4,15 @@
 import { config } from './config';
 import type { Ctx } from './context';
 import {
-  byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage,
+  byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage, getPageById,
   getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
 import { diffRows } from './diff';
-import { linkDataFromParse, updateLinks } from './links';
+import { linkDataFromParse, linksUpdateStatements } from './links';
+import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
 import { escapeAttr, escapeHtml } from './html';
-import { getRedirectTarget, parse, preSaveTransform } from './parser';
+import { getRedirectTarget, parse, preSaveTransform, type ParseOutput } from './parser';
 import { preprocess, substituteTemplates } from './preprocessor';
 import { getSection, replaceSection, sectionHeading } from './sections';
 import { formatTime, parseExpiry } from './time';
@@ -33,10 +34,24 @@ export async function render(ctx: Ctx, text: string, title: Title, editSections:
  * After a save (or for Special:RefreshLinks): parse the revision once and update the link tables.
  * Failures are logged, never shown to the editor: the edit itself has already been saved.
  */
-export async function updatePageLinks(ctx: Ctx, title: Title, pageId: number, revId: number, text: string) {
+export async function updatePageLinks(
+  ctx: Ctx,
+  title: Title,
+  pageId: number,
+  revId: number,
+  text: string,
+  opts: { created?: boolean; touchBacklinks?: boolean } = {},
+) {
   try {
+    const page = await getPageById(ctx.db, pageId);
     const out = await render(ctx, text, title, true);
-    await updateLinks(ctx.db, pageId, revId, title, linkDataFromParse(title, out));
+    await ctx.db.batch([
+      ...linksUpdateStatements(ctx.db, pageId, revId, title, linkDataFromParse(title, out)),
+      // Pages that transclude this one (or link to it, if it was just created) must re-render.
+      ...(opts.touchBacklinks === false ? [] : touchBacklinksStatements(ctx.db, title, !!opts.created)),
+    ]);
+    // The save already rendered the page: keep that for the first view.
+    if (page && page.page_latest === revId) await saveParserCache(ctx.db, pageId, revId, page.page_touched, out);
     return out;
   } catch (e) {
     console.error('links update failed', title.prefixedText, e);
@@ -126,12 +141,24 @@ export async function viewAction(ctx: Ctx, title: Title): Promise<View | Respons
 async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: PageRow | null): Promise<View> {
   const isLatest = rev.rev_id === rev.page_latest;
   const text = rev.rev_content ?? '';
-  const out = await render(ctx, text, title, isLatest);
+  // The latest revision comes from the parser cache when it's still valid.
+  const cached = isLatest && page ? await getParserCache(ctx.db, page) : null;
+  let out: Pick<ParseOutput, 'html' | 'headings' | 'categories' | 'redirect'>;
+  let cacheNote: string;
+  if (cached) {
+    out = { ...cached, categories: cached.categories.map((c) => Title.make(NS.CATEGORY, c)), redirect: getRedirectTarget(text) };
+    cacheNote = `<!-- Parser cache hit: rendered ${cached.time}, revision ${rev.rev_id} -->`;
+  } else {
+    const parsed = await render(ctx, text, title, isLatest);
+    out = parsed;
+    if (isLatest && page) await saveParserCache(ctx.db, page.page_id, rev.rev_id, page.page_touched, parsed);
+    cacheNote = isLatest && page ? `<!-- Parser cache miss: saved revision ${rev.rev_id} -->` : '';
+  }
   const tabs = await tabState(ctx, title);
   const restriction = page ? await getEditRestriction(ctx.db, title, page) : null;
 
   const catExists = await pagesExist(ctx.db, out.categories);
-  let html = out.html;
+  let html = out.html + (cacheNote ? '\n' + cacheNote : '');
   if (out.redirect) {
     const t = out.redirect;
     const exists = t.isExternal || (await pagesExist(ctx.db, [t])).has(t.key);
@@ -374,7 +401,7 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
     };
   }
 
-  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, fullText);
+  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, fullText, { created: result.created });
 
   let anchor = '';
   if (sectionNum !== null) {
@@ -392,6 +419,29 @@ function autoSummaryForNew(text: string): string {
   if (target) return `Redirected page to [[${target.prefixedText}]]`;
   const flat = text.replace(/\s+/g, ' ').trim();
   return `Created page with "${flat.length > 150 ? flat.slice(0, 150) + '…' : flat}"`;
+}
+
+// ---- purge ----------------------------------------------------------------------------------
+
+/** action=purge: drop the cached rendering. Needs a POST, like MediaWiki. */
+export async function purgeAction(ctx: Ctx, title: Title): Promise<View | Response> {
+  const page = await getPage(ctx.db, title);
+  if (!page) return errorView('No such page', 'There is no page with this title to purge.', 404, title);
+  if (ctx.isPost && ctx.tokenOk()) {
+    await purgeParserCache(ctx.db, page.page_id);
+    return ctx.redirect(title.url(), 303);
+  }
+  return {
+    kind: 'form',
+    heading: title.prefixedText,
+    headingPrefix: 'Purge ',
+    title,
+    action: 'other',
+    noindex: true,
+    errors: ctx.isPost ? ['Your session expired. Please try again.'] : [],
+    intro: '<p>Clear the cached version of this page? It will be rendered again from its wikitext.</p>',
+    form: { method: 'post', action: title.url({ action: 'purge' }), submit: 'OK', fields: [] },
+  };
 }
 
 // ---- history --------------------------------------------------------------------------------

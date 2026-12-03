@@ -300,6 +300,10 @@ export interface PreprocessResult {
   text: string;
   /** Page properties set by magic words: defaultsort, displaytitle. */
   properties: Record<string, string>;
+  /** Pages whose existence was checked ({{#ifexist:}}); they count as links, as in MediaWiki. */
+  existenceLinks: Title[];
+  /** The output depends on the current time (CURRENT*, #time): cache it only briefly. */
+  volatile: boolean;
   /** Pages transcluded (including missing ones). */
   templates: Title[];
   /** Warnings about limits that were hit. */
@@ -361,6 +365,8 @@ export class Preprocessor {
   private expandDepth = 0;
   readonly warnings = new Set<string>();
   readonly properties: Record<string, string> = {};
+  readonly existenceLinks = new Map<string, Title>();
+  volatile = false;
 
   constructor(readonly opts: PreprocessOptions) {}
 
@@ -370,7 +376,12 @@ export class Preprocessor {
     const frame: Frame = { title: null, args: new Map(), depth: 0, parent: null };
     await this.prefetch(tree);
     const out = await this.expand(tree, frame, 'full');
-    return { text: out, properties: this.properties, templates: [...this.used.values()], warnings: [...this.warnings] };
+    return {
+      text: out,
+      properties: this.properties,
+      existenceLinks: [...this.existenceLinks.values()],
+      volatile: this.volatile,
+      templates: [...this.used.values()], warnings: [...this.warnings] };
   }
 
   /** Expand only {{subst:…}} calls, leaving the rest of the source as it was. */
@@ -534,6 +545,7 @@ export class Preprocessor {
 
     // Variables: {{PAGENAME}}, {{CURRENTYEAR}}, …
     if (node.parts.length === 1 && own(VARIABLES, name)) {
+      if (/^(CURRENT|LOCAL)/.test(name)) this.volatile = true;
       return VARIABLES[name](this);
     }
 
@@ -551,6 +563,7 @@ export class Preprocessor {
         return t ? escapeWikiText(TITLE_VARIABLES[prefix](t)) : '';
       }
       if (own(FUNCTIONS, prefix.toLowerCase())) {
+        if (/^#time/i.test(prefix)) this.volatile = true;
         try {
           return await FUNCTIONS[prefix.toLowerCase()](this, first, args, frame, mode);
         } catch (e) {
@@ -634,6 +647,7 @@ export class Preprocessor {
 
   async pageExists(t: Title): Promise<boolean> {
     if (!t.canExist) return false;
+    this.existenceLinks.set(t.key, t);
     if (this.cache.has(t.key)) return this.cache.get(t.key) !== null;
     if (++this.expensive > MAX_EXPENSIVE) {
       this.warnings.add(`This page has too many expensive parser function calls (more than ${MAX_EXPENSIVE}).`);

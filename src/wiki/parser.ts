@@ -52,6 +52,8 @@ export interface ParseOutput {
   links: Title[];
   /** Pages transcluded by the page (templates), including missing ones. */
   templates: Title[];
+  /** Seconds the output may be cached for; null means until something invalidates it. */
+  cacheExpiry: number | null;
   /** Limit warnings from the preprocessor. */
   warnings: string[];
 }
@@ -221,7 +223,8 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
     },
     redirect,
     headings,
-    links: dedupeTitles(internal),
+    links: dedupeTitles([...internal, ...pre.existenceLinks]),
+    cacheExpiry: pre.volatile ? 3600 : null,
     templates: pre.templates,
     warnings: pre.warnings,
   };

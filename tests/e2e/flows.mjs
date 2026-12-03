@@ -326,6 +326,43 @@ await step('link tables: WhatLinksHere, wanted pages, RefreshLinks', async () =>
   assert.match(await wlh(`Template:Greet ${run}`), new RegExp(`Uses template ${run}`));
 });
 
+await step('parser cache: hit after save, invalidated by template edits and page creation, purge', async () => {
+  const tpl = `Template:CacheT ${run}`;
+  const user = `Cache user ${run}`;
+  const target = `Cache target ${run}`;
+  const view = async () => {
+    await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+    return a.content();
+  };
+  await edit(a, tpl, 'version one');
+  await edit(a, user, `{{CacheT ${run}}} [[${target}]]`);
+  let html = await view();
+  assert.match(html, /Parser cache hit/); // the save already rendered it
+  assert.match(html, /version one/);
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="${target}"]`).count(), 1);
+  // Editing the template invalidates the page that uses it.
+  await edit(a, tpl, 'version two');
+  html = await view();
+  assert.match(html, /Parser cache miss/);
+  assert.match(html, /version two/);
+  assert.match(await view(), /Parser cache hit/);
+  // Creating the linked page turns the red link blue.
+  await edit(a, target, 'Now it exists.');
+  html = await view();
+  assert.match(html, /Parser cache miss/);
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="${target}"]`).count(), 0);
+  assert.equal(await a.locator(`.mw-parser-output a[title="${target}"]`).count(), 1);
+  // Purge needs a POST.
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(user)}&action=purge`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.content(), /Parser cache miss/);
+  // Time-dependent pages are cached too, but only for an hour.
+  await edit(a, `Clock ${run}`, '{{CURRENTYEAR}}');
+  await a.goto(`${BASE}/wiki/Clock_${run}`);
+  assert.match(await a.content(), /Parser cache hit/);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

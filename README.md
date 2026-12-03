@@ -51,6 +51,9 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   save, like MediaWiki's LinksUpdate.
 - Special:WhatLinksHere (links, transclusions and redirects), WantedPages, WantedTemplates,
   WantedCategories, UncategorizedPages and DeadendPages.
+- A parser cache (MediaWiki's ParserCache) in D1. Saving a template re-renders the pages that use
+  it, and creating a page turns links to it blue. Time-dependent output (`{{CURRENTYEAR}}`,
+  `#time`) expires after an hour. `action=purge` clears a page's entry.
 - Special:RefreshLinks (sysops) rebuilds the tables in batches. Run it once after upgrading a wiki
   created before the link tables existed.
 
@@ -88,9 +91,7 @@ design system:
 ### Not implemented yet
 
 Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, categories as page listings, page move and delete,
-watchlists, preferences, email, the MediaWiki API (`api.php`), and caching of parsed output (pages
-are re-rendered on every view, so template changes show up immediately, but heavily templated pages
-cost more CPU).
+watchlists, preferences, email and the MediaWiki API (`api.php`).
 
 ## Run locally
 
@@ -153,6 +154,7 @@ The end-to-end suite covers:
 - CSRF and XSS attempts
 - redirects, search and special pages
 - link tables: WhatLinksHere, wanted pages and categories, RefreshLinks
+- the parser cache and its invalidation
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -168,6 +170,7 @@ src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries
 src/wiki/links.ts         link tables (LinksUpdate) and their reports
+src/wiki/parsercache.ts   rendered-page cache and invalidation
 src/wiki/auth.ts          passwords, sessions, CSRF, login throttle
 src/wiki/user.ts          rights and edit permission checks
 src/components/           the skin and view components (src/components/cdx: Codex wrappers)
