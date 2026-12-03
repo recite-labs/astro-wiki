@@ -37,7 +37,7 @@ async function signup(page, name) {
   await page.fill('input[name=wpName]', name);
   await page.fill('input[name=wpPassword]', pw);
   await page.fill('input[name=retype]', pw);
-  await page.click('button[type=submit].button-primary');
+  await page.click('button.cdx-button--weight-primary');
   await page.waitForLoadState();
 }
 
@@ -53,7 +53,7 @@ const page1 = `Test page ${run}`;
 
 await step('anonymous users cannot edit (default config)', async () => {
   await anon.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
-  assert.match(await anon.textContent('.permissions-errors'), /log in to edit/);
+  assert.match(await anon.textContent('.cdx-message--error'), /log in to edit/);
   assert.equal(await anon.locator('button[name=wpSave]').count(), 0);
 });
 
@@ -68,9 +68,9 @@ await step('account creation logs in; first account on a fresh wiki becomes syso
 
 await step('duplicate and invalid user names are rejected', async () => {
   await signup(anon, admin);
-  assert.match(await anon.textContent('.errorbox'), /already in use/);
+  assert.match(await anon.textContent('.cdx-message--error'), /already in use/);
   await signup(anon, 'bad[name]');
-  assert.match(await anon.textContent('.errorbox'), /not valid/);
+  assert.match(await anon.textContent('.cdx-message--error'), /not valid/);
 });
 
 await step('create a page with wikitext; red and blue links', async () => {
@@ -183,11 +183,11 @@ await step('protect page (sysop only); others see "View source"', async () => {
   await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=protect`);
   await a.check('input[value=sysop]');
   await a.fill('#mwProtect-reason', 'testing');
-  await a.click('form.wiki-form button.button-primary');
+  await a.click('form.wiki-form button.cdx-button--weight-primary');
   await a.waitForLoadState();
   await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
   assert.match(await b.textContent('#firstHeading'), /View source/);
-  assert.match(await b.textContent('.permissions-errors'), /protected/);
+  assert.match(await b.textContent('.cdx-message--error'), /protected/);
   // Forged POST is refused too.
   const token = await b.inputValue('input[name=wpEditToken]');
   const res = await b.request.post(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=submit`, {
@@ -236,17 +236,17 @@ await step('XSS attempts are neutralised', async () => {
 await step('block user prevents editing; unblock restores it', async () => {
   await a.goto(`${BASE}/wiki/Special:Block/${bob}`);
   await a.fill('input[name=wpReason]', 'spam');
-  await a.click('form.wiki-form button.button-primary');
+  await a.click('form.wiki-form button.cdx-button--weight-primary');
   await a.waitForLoadState();
-  assert.match(await a.textContent('.successbox'), /blocked/);
+  assert.match(await a.textContent('.cdx-message--success'), /blocked/);
   await b.goto(`${BASE}/w/index.php?title=Sandbox_${run}&action=edit`);
-  assert.match(await b.textContent('.permissions-errors'), /blocked from editing/);
+  assert.match(await b.textContent('.cdx-message--error'), /blocked from editing/);
   await b.goto(`${BASE}/w/index.php?title=User_talk:${bob}&action=edit`);
   assert.equal(await b.locator('button[name=wpSave]').count(), 1, 'can edit own talk page');
   await a.goto(`${BASE}/wiki/Special:BlockList`);
   assert.match(await a.textContent('.special-list'), new RegExp(bob));
   await a.goto(`${BASE}/wiki/Special:Unblock/${bob}`);
-  await a.click('form.wiki-form button.button-primary');
+  await a.click('form.wiki-form button.cdx-button--weight-primary');
   await a.waitForLoadState();
   await b.goto(`${BASE}/w/index.php?title=Sandbox_${run}&action=edit`);
   assert.equal(await b.locator('button[name=wpSave]').count(), 1);
@@ -255,7 +255,7 @@ await step('block user prevents editing; unblock restores it', async () => {
 await step('bureaucrat grants sysop; log records it', async () => {
   await a.goto(`${BASE}/wiki/Special:UserRights/${bob}`);
   await a.check('input[name=groups][value=sysop]');
-  await a.click('form.wiki-form button.button-primary');
+  await a.click('form.wiki-form button.cdx-button--weight-primary');
   await a.waitForLoadState();
   assert.match(await a.textContent('.intro'), /sysop/);
   await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
@@ -302,16 +302,16 @@ await step('login throttle and wrong password', async () => {
     await anon.goto(`${BASE}/wiki/Special:UserLogin`);
     await anon.fill('input[name=wpName]', bob);
     await anon.fill('input[name=wpPassword]', 'wrong password ' + i);
-    await anon.click('button.button-primary');
+    await anon.click('button.cdx-button--weight-primary');
     await anon.waitForLoadState();
-    assert.match(await anon.textContent('.errorbox'), /Incorrect username or password/);
+    assert.match(await anon.textContent('.cdx-message--error'), /Incorrect username or password/);
   }
   await anon.goto(`${BASE}/wiki/Special:UserLogin`);
   await anon.fill('input[name=wpName]', bob);
   await anon.fill('input[name=wpPassword]', pw);
-  await anon.click('button.button-primary');
+  await anon.click('button.cdx-button--weight-primary');
   await anon.waitForLoadState();
-  assert.match(await anon.textContent('.errorbox'), /too many recent login attempts/);
+  assert.match(await anon.textContent('.cdx-message--error'), /too many recent login attempts/);
 });
 
 await step('logout and log back in', async () => {
@@ -321,7 +321,7 @@ await step('logout and log back in', async () => {
   await a.goto(`${BASE}/wiki/Special:UserLogin?returnto=${encodeURIComponent(page1)}`);
   await a.fill('input[name=wpName]', admin.toLowerCase()); // first letter is case-insensitive
   await a.fill('input[name=wpPassword]', pw);
-  await a.click('button.button-primary');
+  await a.click('button.cdx-button--weight-primary');
   await a.waitForLoadState();
   assert.equal(await a.textContent('.pt-userpage'), admin);
   assert.equal(await a.textContent('#firstHeading'), page1);

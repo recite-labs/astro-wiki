@@ -1,6 +1,7 @@
 ---
 import type { MessageView } from '../../wiki/views';
+import Message from '../cdx/Message.astro';
 interface Props { view: MessageView }
 const { view } = Astro.props;
 ---
-<div class:list={[view.isError ? 'errorbox' : 'mw-message']} set:html={view.html} />
+{view.isError ? <Message type="error" html={view.html} /> : <div class="mw-message" set:html={view.html} />}

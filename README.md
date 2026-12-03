@@ -51,8 +51,16 @@ BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTal
 
 **Skin**
 
-A lightweight take on MediaWiki's Vector skin, with dark mode and a mobile layout. The pages need
-no client-side JavaScript.
+A Vector-style layout built on [Codex](https://doc.wikimedia.org/codex/latest/), the Wikimedia
+design system:
+
+- **Design tokens:** colours, type, spacing and borders all use Codex tokens
+  (`@wikimedia/codex-design-tokens`). Dark mode uses Codex's dark token set.
+- **Components:** buttons, text inputs, text areas, selects, checkboxes, radios, the search box and
+  messages use Codex's CSS-only components (`@wikimedia/codex`). Only their stylesheets are loaded;
+  the pages still need no client-side JavaScript.
+- The styles are in `src/styles/codex.css` and `src/styles/skin.css`, and the component templates
+  in `src/components/cdx/`.
 
 ### Not implemented yet
 
@@ -134,7 +142,8 @@ src/wiki/dispatch.ts   /wiki/… and /w/index.php routing
 src/wiki/db.ts         D1 queries
 src/wiki/auth.ts       passwords, sessions, CSRF, login throttle
 src/wiki/user.ts       rights and edit permission checks
-src/components/        the skin and view components
+src/components/        the skin and view components (src/components/cdx: Codex wrappers)
+src/styles/            codex.css (tokens + component CSS) and skin.css
 ```
 
 ## License

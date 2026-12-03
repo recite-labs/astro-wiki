@@ -1,5 +1,7 @@
 ---
 import type { FormSpec } from '../wiki/views';
+import Field from './cdx/Field.astro';
+import Toggle from './cdx/Toggle.astro';
 interface Props { form: FormSpec; csrfToken: string }
 const { form, csrfToken } = Astro.props;
 let n = 0;
@@ -7,71 +9,60 @@ const id = (name: string) => `f-${name}-${n++}`;
 ---
 <form method={form.method} action={form.action} class:list={['wiki-form', { inline: form.inline }]}>
   {form.method === 'post' && <input type="hidden" name="wpEditToken" value={csrfToken} />}
-  <fieldset>
-    {form.legend && <legend>{form.legend}</legend>}
+  <div class="wiki-form__body">
+    {form.legend && <h2 class="wiki-form__legend">{form.legend}</h2>}
     {form.fields.map((f) => {
       const fid = id(f.name);
       switch (f.type) {
         case 'hidden':
           return <input type="hidden" name={f.name} value={f.value ?? ''} />;
         case 'html':
-          return <div class="field" set:html={f.html ?? ''} />;
+          return <div class="cdx-field" set:html={f.html ?? ''} />;
         case 'checkbox':
-          return (
-            <div class="field field-checkbox">
-              <input type="checkbox" id={fid} name={f.name} value={f.value ?? '1'} checked={f.checked} />
-              <label for={fid}>{f.label}</label>
-            </div>
-          );
+          return <div class="cdx-field"><Toggle id={fid} name={f.name} value={f.value ?? '1'} label={f.label ?? ''} checked={f.checked} /></div>;
         case 'checkboxes':
           return (
-            <div class="field">
-              <span class="label">{f.label}</span>
-              {(f.boxes ?? []).map(([value, label, checked, disabled]) => {
-                const bid = id(f.name);
-                return (
-                  <div class="field-checkbox">
-                    <input type="checkbox" id={bid} name={f.name} value={value} checked={checked} disabled={disabled} />
-                    <label for={bid}>{label}</label>
-                  </div>
-                );
-              })}
-            </div>
+            <Field label={f.label} group>
+              {(f.boxes ?? []).map(([value, label, checked, disabled]) => (
+                <Toggle id={id(f.name)} name={f.name} value={value} label={label} checked={checked} disabled={disabled} />
+              ))}
+            </Field>
           );
         case 'select':
           return (
-            <div class="field">
-              <label for={fid}>{f.label}</label>
-              <select id={fid} name={f.name}>
+            <Field label={f.label} for={fid}>
+              <select id={fid} name={f.name} class="cdx-select">
                 {(f.options ?? []).map(([v, l]) => <option value={v} selected={v === f.value}>{l}</option>)}
               </select>
-            </div>
+            </Field>
           );
         case 'textarea':
           return (
-            <div class="field">
-              <label for={fid}>{f.label}</label>
-              <textarea id={fid} name={f.name} rows="5">{f.value ?? ''}</textarea>
-            </div>
+            <Field label={f.label} for={fid} help={f.help}>
+              <div class="cdx-text-area"><textarea id={fid} name={f.name} rows="5" class="cdx-text-area__textarea">{f.value ?? ''}</textarea></div>
+            </Field>
           );
         default:
           return (
-            <div class="field">
-              <label for={fid}>{f.label}</label>
-              <input
-                type={f.type}
-                id={fid}
-                name={f.name}
-                value={f.type === 'password' ? undefined : f.value ?? ''}
-                required={f.required}
-                autocomplete={f.autocomplete}
-                autofocus={f.autofocus}
-              />
-              {f.help && <div class="help">{f.help}</div>}
-            </div>
+            <Field label={f.label} for={fid} help={f.help}>
+              <div class="cdx-text-input">
+                <input
+                  class="cdx-text-input__input"
+                  type={f.type}
+                  id={fid}
+                  name={f.name}
+                  value={f.type === 'password' ? undefined : f.value ?? ''}
+                  required={f.required}
+                  autocomplete={f.autocomplete}
+                  autofocus={f.autofocus}
+                />
+              </div>
+            </Field>
           );
       }
     })}
-    <div class="field field-submit"><button type="submit" class="button-primary">{form.submit}</button></div>
-  </fieldset>
+    <div class="wiki-form__actions">
+      <button type="submit" class="cdx-button cdx-button--action-progressive cdx-button--weight-primary">{form.submit}</button>
+    </div>
+  </div>
 </form>

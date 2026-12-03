@@ -7,6 +7,7 @@ import { escapeAttr, escapeHtml } from '../../wiki/html';
 import { formatDate, formatTime } from '../../wiki/time';
 import { NAMESPACE_NAMES, Title } from '../../wiki/title';
 import { can, describeBlock } from '../../wiki/user';
+import Message from '../cdx/Message.astro';
 interface Props { view: ChangeListView; ctx: Ctx }
 const { view, ctx } = Astro.props;
 const o = view.options;
@@ -37,11 +38,11 @@ const nsOptions = Object.entries(NAMESPACE_NAMES).filter(([id]) => Number(id) >=
   </div>
 )}
 {view.block && (
-  <div class="warningbox">This {view.targetIsAnon ? 'IP address' : 'user'} is currently blocked. {describeBlock(view.block).replace(/^You have been blocked/, 'Blocked')}</div>
+  <Message type="warning">This {view.targetIsAnon ? 'IP address' : 'user'} is currently blocked. {describeBlock(view.block).replace(/^You have been blocked/, 'Blocked')}</Message>
 )}
-{view.mode === 'contribs' && view.targetExists === false && <div class="errorbox">User account "{o.target}" is not registered.</div>}
+{view.mode === 'contribs' && view.targetExists === false && <Message type="error">User account "{o.target}" is not registered.</Message>}
 
-<form method="get" action={base.url()} class="wiki-form inline changes-options">
+<form method="get" action={base.url()} class="changes-options">
   <fieldset>
     <legend>Options</legend>
     {view.mode === 'recent' && (
@@ -51,16 +52,16 @@ const nsOptions = Object.entries(NAMESPACE_NAMES).filter(([id]) => Number(id) >=
         {' '}<a href={q({ hideminor: o.hideMinor ? undefined : 1 })}>{o.hideMinor ? 'Show' : 'Hide'} minor edits</a>
       </div>
     )}
-    <div class="field">
+    <div class="field changes-options__ns">
       <label for="rc-ns">Namespace:</label>
-      <select id="rc-ns" name="namespace">
+      <select id="rc-ns" name="namespace" class="cdx-select">
         <option value="">all</option>
         {nsOptions.map(([id, name]) => <option value={id} selected={o.namespace === Number(id)}>{name ? name.replace(/_/g, ' ') : '(Main)'}</option>)}
       </select>
       <input type="hidden" name="days" value={String(o.days)} />
       <input type="hidden" name="limit" value={String(o.limit)} />
       {o.hideMinor && <input type="hidden" name="hideminor" value="1" />}
-      <button type="submit">Go</button>
+      <button type="submit" class="cdx-button">Go</button>
     </div>
   </fieldset>
 </form>

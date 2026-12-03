@@ -11,7 +11,7 @@ const t = view.title!;
 </div>
 <form action="/w/index.php" method="get" id="mw-history-compare">
   <input type="hidden" name="title" value={t.prefixedDbKey} />
-  {view.rows.length > 1 && <p><button type="submit" class="historysubmit">Compare selected revisions</button></p>}
+  {view.rows.length > 1 && <p><button type="submit" class="historysubmit cdx-button">Compare selected revisions</button></p>}
   <ul id="pagehistory">
     {view.rows.map((r, i) => {
       const size = formatSizeDiff(r.rev_len, r.rev_parent_id ? r.parent_len : 0);

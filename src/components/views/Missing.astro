@@ -2,6 +2,7 @@
 import type { MissingView } from '../../wiki/views';
 import { specialPage } from '../../wiki/format';
 import { NS } from '../../wiki/title';
+import Message from '../cdx/Message.astro';
 interface Props { view: MissingView }
 const { view } = Astro.props;
 const t = view.title!;
@@ -13,5 +14,5 @@ const searchHref = specialPage('Search').url({ search: t.prefixedText, fulltext:
   ) : (
     <p>There is currently no text in this page. You can <a href={searchHref}>search for this page title</a> in other pages{view.canCreate ? <>, or <a href={t.url({ action: 'edit' })}>create this page</a></> : ''}.</p>
   )}
-  {view.protectedLevel && <p class="warningbox">This title has been protected from creation (level: {view.protectedLevel}).</p>}
+  {view.protectedLevel && <Message type="warning">This title has been protected from creation (level: {view.protectedLevel}).</Message>}
 </div>

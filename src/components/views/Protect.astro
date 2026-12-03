@@ -3,13 +3,16 @@ import type { ProtectView } from '../../wiki/views';
 import type { Ctx } from '../../wiki/context';
 import { can, PROTECTION_LEVELS } from '../../wiki/user';
 import { EXPIRY_OPTIONS, formatTime } from '../../wiki/time';
+import Message from '../cdx/Message.astro';
+import Field from '../cdx/Field.astro';
+import Toggle from '../cdx/Toggle.astro';
 interface Props { view: ProtectView; ctx: Ctx }
 const { view, ctx } = Astro.props;
 const t = view.title!;
 const canProtect = can(ctx.user, 'protect');
 const levelLabel = PROTECTION_LEVELS.find(([l]) => l === view.currentLevel)?.[1] ?? view.currentLevel;
 ---
-{view.notices.map((n) => <div class="errorbox">{n}</div>)}
+{view.notices.map((n) => <Message type="error">{n}</Message>)}
 <p>
   {view.currentLevel ? (
     <>Current protection: <b>{levelLabel}</b> ({view.currentExpiry ? `expires ${formatTime(view.currentExpiry)}` : 'indefinite'}).</>
@@ -17,30 +20,28 @@ const levelLabel = PROTECTION_LEVELS.find(([l]) => l === view.currentLevel)?.[1]
     <>This page is not currently protected.</>
   )}
 </p>
-{view.pageExists === false && <p>This page does not exist. Protecting it will stop it from being created.</p>}
+{view.pageExists === false && <Message>This page does not exist. Protecting it will stop it from being created.</Message>}
 {canProtect && (
   <form method="post" action={t.url({ action: 'protect' })} class="wiki-form">
     <input type="hidden" name="wpEditToken" value={ctx.csrfToken} />
-    <fieldset>
-      <legend>{view.pageExists === false ? 'Create' : 'Edit'} protection</legend>
-      {PROTECTION_LEVELS.map(([value, label]) => (
-        <div class="field-checkbox">
-          <input type="radio" id={`lvl-${value || 'all'}`} name="mwProtect-level-edit" value={value} checked={value === view.currentLevel} />
-          <label for={`lvl-${value || 'all'}`}>{label}</label>
-        </div>
-      ))}
-      <div class="field">
-        <label for="mwProtect-expiry">Expires</label>
-        <select id="mwProtect-expiry" name="mwProtect-expiry">
+    <div class="wiki-form__body">
+      <Field label={view.pageExists === false ? 'Create' : 'Edit'} group>
+        {PROTECTION_LEVELS.map(([value, label]) => (
+          <Toggle type="radio" id={`lvl-${value || 'all'}`} name="mwProtect-level-edit" value={value} label={label} checked={value === view.currentLevel} />
+        ))}
+      </Field>
+      <Field label="Expires" for="mwProtect-expiry">
+        <select id="mwProtect-expiry" name="mwProtect-expiry" class="cdx-select">
           {EXPIRY_OPTIONS.map(([v, l]) => <option value={v}>{l}</option>)}
         </select>
+      </Field>
+      <Field label="Reason" for="mwProtect-reason">
+        <div class="cdx-text-input"><input id="mwProtect-reason" name="mwProtect-reason" class="cdx-text-input__input" maxlength="255" /></div>
+      </Field>
+      <div class="wiki-form__actions">
+        <button type="submit" class="cdx-button cdx-button--action-progressive cdx-button--weight-primary">Confirm</button>
       </div>
-      <div class="field">
-        <label for="mwProtect-reason">Reason</label>
-        <input id="mwProtect-reason" name="mwProtect-reason" maxlength="255" />
-      </div>
-      <div class="field field-submit"><button type="submit" class="button-primary">Confirm</button></div>
-    </fieldset>
+    </div>
   </form>
 )}
 <h2>Protection log</h2>

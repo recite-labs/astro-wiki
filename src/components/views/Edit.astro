@@ -2,6 +2,8 @@
 import type { EditView } from '../../wiki/views';
 import type { Ctx } from '../../wiki/context';
 import DiffTable from './DiffTable.astro';
+import Message from '../cdx/Message.astro';
+import Toggle from '../cdx/Toggle.astro';
 import { NS } from '../../wiki/title';
 interface Props { view: EditView; ctx: Ctx }
 const { view, ctx } = Astro.props;
@@ -9,29 +11,29 @@ const t = view.title!;
 const readOnly = view.errors.length > 0;
 const isNewSection = view.section === 'new';
 ---
-{view.notices.map((n) => <div class="warningbox" set:html={n} />)}
+{view.notices.map((n) => <Message type={view.conflict ? 'error' : 'warning'} html={n} />)}
 {readOnly && (
-  <div class="permissions-errors">
+  <Message type="error">
     <p>You do not have permission to edit this page, for the following {view.errors.length === 1 ? 'reason' : 'reasons'}:</p>
     <ul>{view.errors.map((e) => <li>{e.message}</li>)}</ul>
     {view.isNew ? null : <p>You can view and copy the source of this page.</p>}
-  </div>
+  </Message>
 )}
 {!readOnly && view.protectedLevel && (
-  <div class="warningbox">
+  <Message type="warning">
     <strong>Note:</strong> This page has been protected so that only {view.protectedLevel === 'sysop' ? 'administrators' : 'autoconfirmed users'} can edit it.
-  </div>
+  </Message>
 )}
 {!readOnly && view.isNew && !view.previewHtml && !view.conflict && (
-  <div class="mw-newarticletext"><p>You have followed a link to a page that does not exist yet. To create the page, start typing in the box below. If you are here by mistake, click your browser's <strong>back</strong> button.</p></div>
+  <Message>You have followed a link to a page that does not exist yet. To create the page, start typing in the box below. If you are here by mistake, click your browser's <strong>back</strong> button.</Message>
 )}
 {!readOnly && ctx.user.isAnon && (
-  <div class="warningbox">You are not logged in. Your IP address will be publicly visible if you make any edits.</div>
+  <Message type="warning">You are not logged in. Your IP address will be publicly visible if you make any edits.</Message>
 )}
 {view.previewHtml !== undefined && (
   <div id="wikiPreview">
     <h2 class="preview-heading">Preview</h2>
-    <div class="previewnote"><strong>Remember that this is only a preview.</strong> Your changes have not yet been saved!</div>
+    <Message type="warning"><strong>Remember that this is only a preview.</strong> Your changes have not yet been saved!</Message>
     <div class="mw-parser-output" set:html={view.previewHtml} />
     <hr />
   </div>
@@ -45,46 +47,39 @@ const isNewSection = view.section === 'new';
     <input type="hidden" name="wpBaseRevId" value={String(view.baseRevId)} />
     <input type="hidden" name="wpSection" value={view.section} />
     {isNewSection && !readOnly && (
-      <div class="field">
-        <label for="wpSummary">Subject:</label>
-        <input id="wpSummary" name="wpSummary" value={view.summary} maxlength="255" />
+      <div class="cdx-field editform__subject">
+        <div class="cdx-label"><label class="cdx-label__label" for="wpSummary"><span class="cdx-label__label__text">Subject</span></label></div>
+        <div class="cdx-text-input"><input id="wpSummary" name="wpSummary" class="cdx-text-input__input" value={view.summary} maxlength="255" /></div>
       </div>
     )}
-    <textarea
-      id="wpTextbox1"
-      name="wpTextbox1"
-      rows="25"
-      lang="en"
-      dir="ltr"
-      readonly={readOnly}
-      class:list={['wikitext', { 'mw-editfont-monospace': true }]}
-      autofocus={!readOnly && !isNewSection}
-      spellcheck="true"
-    >{view.text}</textarea>
+    <div class="cdx-text-area editform__text">
+      <textarea
+        id="wpTextbox1"
+        name="wpTextbox1"
+        rows="25"
+        lang="en"
+        dir="ltr"
+        readonly={readOnly}
+        class="cdx-text-area__textarea wikitext"
+        autofocus={!readOnly && !isNewSection}
+        spellcheck="true"
+      >{view.text}</textarea>
+    </div>
     {!readOnly && (
       <div class="editOptions">
         {!isNewSection && (
-          <div class="field">
-            <label for="wpSummary">Summary:</label>
-            <input id="wpSummary" name="wpSummary" value={view.summary} maxlength="500" placeholder="Briefly describe your changes" />
+          <div class="cdx-field">
+            <div class="cdx-label"><label class="cdx-label__label" for="wpSummary"><span class="cdx-label__label__text">Summary</span></label></div>
+            <div class="cdx-text-input"><input id="wpSummary" name="wpSummary" class="cdx-text-input__input" value={view.summary} maxlength="500" placeholder="Briefly describe your changes" /></div>
           </div>
         )}
-        <div class="editCheckboxes">
-          {view.canMinor && (
-            <span class="field-checkbox">
-              <input type="checkbox" id="wpMinoredit" name="wpMinoredit" value="1" checked={view.minor} />
-              <label for="wpMinoredit">This is a minor edit</label>
-            </span>
-          )}
-        </div>
-        <p class="licensing">
-          By publishing changes, you agree that your contribution is released under the wiki's content licence.
-        </p>
+        {view.canMinor && <Toggle id="wpMinoredit" name="wpMinoredit" value="1" label="This is a minor edit" checked={view.minor} />}
+        <p class="licensing">By publishing changes, you agree that your contribution is released under the wiki's content licence.</p>
         <div class="editButtons">
-          <button type="submit" name="wpSave" value="1" class="button-primary" accesskey="s">{view.isNew ? 'Save page' : 'Save changes'}</button>
-          <button type="submit" name="wpPreview" value="1" accesskey="p">Show preview</button>
-          {!view.isNew && <button type="submit" name="wpDiff" value="1" accesskey="v">Show changes</button>}
-          <a href={t.url()} class="cancel">Cancel</a>
+          <button type="submit" name="wpSave" value="1" class="cdx-button cdx-button--action-progressive cdx-button--weight-primary" accesskey="s">{view.isNew ? 'Save page' : 'Save changes'}</button>
+          <button type="submit" name="wpPreview" value="1" class="cdx-button" accesskey="p">Show preview</button>
+          {!view.isNew && <button type="submit" name="wpDiff" value="1" class="cdx-button" accesskey="v">Show changes</button>}
+          <a href={t.url()} class="cdx-button cdx-button--fake-button cdx-button--fake-button--enabled cdx-button--weight-quiet cdx-button--action-destructive">Cancel</a>
         </div>
       </div>
     )}
@@ -95,7 +90,7 @@ const isNewSection = view.section === 'new';
     <h2>Differences</h2>
     <DiffTable rows={view.diff ?? []} leftHeader="Current version" rightHeader="Your text" />
     <h2>Your text</h2>
-    <textarea id="wpTextbox2" rows="15" readonly class="wikitext mw-editfont-monospace">{view.conflict.yourText}</textarea>
+    <div class="cdx-text-area"><textarea id="wpTextbox2" rows="15" readonly class="cdx-text-area__textarea wikitext">{view.conflict.yourText}</textarea></div>
   </div>
 )}
 {t.ns === NS.MEDIAWIKI && !readOnly && <p class="note">Pages in the MediaWiki namespace hold interface messages.</p>}

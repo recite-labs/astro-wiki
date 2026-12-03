@@ -2,6 +2,7 @@
 /**
  * The skin: a lightweight take on MediaWiki's Vector layout.
  */
+import '../styles/codex.css';
 import '../styles/skin.css';
 import type { Ctx } from '../wiki/context';
 import type { View } from '../wiki/views';
@@ -120,9 +121,14 @@ const editSuffix = view.kind === 'edit' && !view.errors.length && view.section ?
           <img src="/favicon.svg" alt="" width="40" height="40" />
           <span class="wordmark">{config.siteName}</span>
         </a>
-        <form class="search" action={specialPage('Search').url()} method="get" role="search">
-          <input type="search" name="search" placeholder={`Search ${config.siteName}`} aria-label={`Search ${config.siteName}`} accesskey="f" />
-          <button type="submit">Search</button>
+        <form class="search cdx-search-input cdx-search-input--has-end-button" action={specialPage('Search').url()} method="get" role="search">
+          <div class="cdx-search-input__input-wrapper">
+            <div class="cdx-text-input cdx-text-input--has-start-icon">
+              <input class="cdx-text-input__input" type="search" name="search" placeholder={`Search ${config.siteName}`} aria-label={`Search ${config.siteName}`} accesskey="f" />
+              <span class="cdx-text-input__icon cdx-text-input__start-icon"></span>
+            </div>
+          </div>
+          <button type="submit" class="cdx-button cdx-search-input__end-button">Search</button>
         </form>
         <nav class="personal" aria-label="Personal tools">
           <ul>
