@@ -106,6 +106,15 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   - Passwords are hashed with PBKDF2-SHA256.
   - Sessions live in D1.
   - Forms are protected with CSRF tokens and Astro's origin check.
+- Email (when a mail provider is configured, see below):
+  - addresses are confirmed by emailed link (Special:ConfirmEmail)
+  - Special:PasswordReset sends a single-use link that expires after an hour, only to confirmed
+    addresses. It never says whether an account exists, is rate-limited, and logs out every other
+    session when the password changes.
+  - Special:ChangeEmail asks for the password and warns the old address
+  - Special:Preferences turns on email for changes to your user talk page (on by default) and to
+    watched pages (off by default). Watchers get one email until they visit the page again.
+  - only SHA-256 hashes of tokens are stored
 - `$wgGroupPermissions`-style rights in `src/wiki/config.ts`:
   - built-in groups `*`, `user`, `autoconfirmed`, `sysop` and `bureaucrat`
   - the first account created becomes sysop and bureaucrat
@@ -115,7 +124,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Watchlist, EditWatchlist, AbuseLog, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
+RecentChanges, Watchlist, EditWatchlist, AbuseLog, Preferences, ChangeEmail, ConfirmEmail, PasswordReset, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
 UserRights, Block, Unblock, BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -134,7 +143,7 @@ design system:
 ### Not implemented yet
 
 Lua modules (`{{#invoke:}}`), file uploads and images, moving subpages,
-preferences, email and the MediaWiki API (`api.php`).
+skins and interface-language preferences, and the MediaWiki API (`api.php`).
 
 ## Run locally
 
@@ -177,6 +186,19 @@ namespace name, group permissions, autoconfirm thresholds, sidebar, interwiki pr
 policy. Anonymous editing is off by default. Set `'*': { edit: true, createpage: true, createtalk: true }`
 to turn it on.
 
+### Email
+
+Email is off until you choose a provider with the `MAIL_PROVIDER` variable and set `MAIL_FROM` to
+the sender address:
+
+- `cloudflare`: [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) through
+  a `send_email` binding named `SEND_EMAIL` in `wrangler.jsonc`.
+- `resend`: the Resend API. Store the key with `npx wrangler secret put RESEND_API_KEY`.
+- `outbox`: for development and tests only. Messages are stored in the `mail_outbox` table instead
+  of being sent. `.dev.vars.example` turns it on locally.
+
+The provider is behind a small interface in `src/wiki/mail.ts`.
+
 ### Spam protection
 
 - **Rate limits** (`rateLimits` in `config.ts`, like `$wgRateLimits`) cap edits, moves, rollbacks,
@@ -204,6 +226,7 @@ to turn it on.
 
 ```bash
 npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters, references (Vitest)
+cp .dev.vars.example .dev.vars   # local mail goes to the mail_outbox table, which the e2e tests read
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
 ```
@@ -226,6 +249,8 @@ The end-to-end suite covers:
 - undo and rollback
 - moving (with talk page, over a redirect, delete-and-move), deleting and undeleting
 - full-text search: stemming, highlighting, `intitle:`, namespaces, paging and deleted pages
+- email: confirmation, password reset (single use, no account enumeration, sessions logged
+  out), change of address and notifications
 - anti-spam: the link blacklist, the new-account edit rate limit and the abuse log
 - watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
 - login throttling, logging out and logging back in
@@ -250,6 +275,7 @@ src/wiki/db.ts            D1 queries
 src/wiki/links.ts         link tables (LinksUpdate) and their reports
 src/wiki/parsercache.ts   rendered-page cache and invalidation
 src/wiki/auth.ts          passwords, sessions, CSRF, login throttle
+src/wiki/email.ts         confirmation, password reset, preferences, notifications (mail.ts: providers)
 src/wiki/user.ts          rights and edit permission checks
 src/components/           the skin and view components (src/components/cdx: Codex wrappers)
 src/styles/               codex.css (tokens + component CSS) and skin.css

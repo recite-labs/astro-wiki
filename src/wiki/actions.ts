@@ -17,6 +17,7 @@ import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatem
 import { logListHtml, userLinkHtml } from './format';
 import { deletedNotice } from './pageops';
 import { isWatched, markSeen, notifyWatchersStatement, setWatched } from './watchlist';
+import { sendEditNotifications } from './email';
 import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform, type ParseOutput } from './parser';
 import { preprocess, substituteTemplates } from './preprocessor';
@@ -508,6 +509,8 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
 /** Watchlist bookkeeping after a save: notify other watchers, apply "Watch this page". */
 export async function afterEdit(ctx: Ctx, title: Title, revId: number, watchThis?: boolean) {
   try {
+    // Emails first: they go only to watchers who haven't been notified since their last visit.
+    await sendEditNotifications(ctx, title, revId);
     await notifyWatchersStatement(ctx.db, title, revId, ctx.user.id).run();
     if (!ctx.user.isAnon && watchThis !== undefined) {
       const was = await isWatched(ctx.db, ctx.user.id, title);

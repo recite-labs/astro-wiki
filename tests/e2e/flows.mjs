@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const BASE = process.argv[2] ?? 'http://localhost:4321';
 const SHOTS = process.env.SHOTS;
@@ -50,6 +52,18 @@ async function edit(page, title, text, summary = '', extra = '') {
 }
 
 const page1 = `Test page ${run}`;
+
+/** Mail "sent" to `to` by the development provider (MAIL_PROVIDER=outbox), read from local D1. */
+function outbox(to) {
+  const sql = `SELECT mo_subject AS subject, mo_text AS text FROM mail_outbox WHERE mo_to = '${to.replace(/'/g, "''")}' ORDER BY mo_id`;
+  const out = execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--json', '--command', sql], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return JSON.parse(out)[0].results;
+}
+const linkIn = (mail, path) => new RegExp(`https?://[^\\s]+${path}/[A-Za-z0-9_-]+`).exec(mail.text)?.[0];
 
 await step('anonymous users cannot edit (default config)', async () => {
   await anon.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
@@ -715,6 +729,96 @@ await step('references: footnotes, named reuse, groups and {{reflist}}', async (
   await a.click('button[name=wpPreview]');
   await a.waitForLoadState();
   assert.match(await a.textContent('#wikiPreview'), /Cite error: There are <ref> tags on this page/);
+});
+
+await step('email: confirmation, password reset, change of address and notifications', async () => {
+  const ctxD = await browser.newContext();
+  const d = await ctxD.newPage();
+  const ctxR = await browser.newContext();
+  const r = await ctxR.newPage();
+  const dave = `Dave${run}`;
+  const mail = `dave-${run}@example.org`;
+  await d.goto(`${BASE}/wiki/Special:CreateAccount`);
+  await d.fill('input[name=wpName]', dave);
+  await d.fill('input[name=wpPassword]', pw);
+  await d.fill('input[name=retype]', pw);
+  await d.fill('input[name=email]', mail);
+  await d.click('button.cdx-button--weight-primary');
+  await d.waitForLoadState();
+  let mails = outbox(mail);
+  assert.equal(mails.length, 1);
+  assert.match(mails[0].subject, /email address confirmation/);
+  const confirm = linkIn(mails[0], 'Special:ConfirmEmail');
+  assert.ok(confirm, 'confirmation link');
+
+  // Password reset never says whether the account exists, and needs a confirmed address.
+  const requestReset = async (field, value) => {
+    await r.goto(`${BASE}/wiki/Special:PasswordReset`);
+    await r.fill(`input[name=${field}]`, value);
+    await r.click('button.cdx-button--weight-primary');
+    await r.waitForLoadState();
+    return r.textContent('#bodyContent');
+  };
+  const notice = /If there is a confirmed email address for this account, an email with a password reset link has been sent/;
+  assert.match(await requestReset('wpUsername', dave), notice);
+  assert.match(await requestReset('wpUsername', `Nobody${run}`), notice);
+  assert.equal(outbox(mail).length, 1, 'no reset mail for an unconfirmed address');
+
+  await d.goto(confirm);
+  assert.match(await d.textContent('#bodyContent'), /Your email address has been confirmed/);
+  await d.goto(`${BASE}/wiki/Special:Preferences`);
+  assert.match(await d.textContent('.mw-prefs'), /confirmed on/);
+
+  assert.match(await requestReset('wpEmail', mail), notice);
+  mails = outbox(mail);
+  assert.equal(mails.length, 2);
+  assert.match(mails[1].subject, /password reset/);
+  const reset = linkIn(mails[1], 'Special:PasswordReset');
+  await r.goto(reset);
+  await r.fill('input[name=password]', 'brand new password');
+  await r.fill('input[name=retype]', 'brand new password');
+  await r.click('button.cdx-button--weight-primary');
+  await r.waitForLoadState();
+  assert.match(await r.textContent('#bodyContent'), new RegExp(`now logged in as ${dave}`));
+  // The link works once, and other sessions were logged out.
+  await r.goto(reset);
+  assert.match(await r.textContent('#bodyContent'), /invalid or has expired/);
+  await d.goto(`${BASE}/wiki/Main_Page`);
+  assert.equal(await d.locator('.pt-userpage').count(), 0);
+
+  // Notifications: watched pages (opt-in) and the user talk page (on by default), once per visit.
+  await r.goto(`${BASE}/wiki/Special:Preferences`);
+  await r.check('input[name=enotifwatchlistpages]', { force: true });
+  await r.click('button.cdx-button--weight-primary');
+  await r.waitForLoadState();
+  assert.match(await r.textContent('#bodyContent'), /preferences have been saved/);
+  const watched = `Dave watches ${run}`;
+  await edit(r, watched, 'Created by Dave');
+  await edit(a, watched, 'Changed by the admin', 'tweak');
+  await edit(a, watched, 'Changed again by the admin');
+  await edit(a, `User talk:${dave}`, 'Hello Dave ~~~~');
+  mails = outbox(mail).slice(2);
+  assert.equal(mails.length, 2, mails.map((m) => m.subject).join(' / '));
+  assert.match(mails[0].subject, new RegExp(`page ${watched} has been changed by ${admin}`));
+  assert.match(mails[0].text, /Editor's summary: tweak/);
+  assert.match(mails[1].subject, new RegExp(`page User talk:${dave} has been created by ${admin}`));
+
+  // Changing the address needs the password, re-confirms and warns the old address.
+  const newMail = `dave2-${run}@example.org`;
+  await r.goto(`${BASE}/wiki/Special:ChangeEmail`);
+  await r.fill('input[name=wpPassword]', 'wrong password');
+  await r.fill('input[name=wpNewEmail]', newMail);
+  await r.click('button.cdx-button--weight-primary');
+  await r.waitForLoadState();
+  assert.match(await r.textContent('#bodyContent'), /password you entered is incorrect/);
+  await r.fill('input[name=wpPassword]', 'brand new password');
+  await r.click('button.cdx-button--weight-primary');
+  await r.waitForLoadState();
+  assert.match(await r.textContent('#bodyContent'), /A confirmation link has been sent/);
+  assert.match(outbox(newMail)[0].subject, /email address confirmation/);
+  assert.match(outbox(mail).at(-1).subject, /email address changed/);
+  await ctxD.close();
+  await ctxR.close();
 });
 
 await step('redirects are followed with "Redirected from"', async () => {

@@ -15,6 +15,8 @@ import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { movePageSpecial, undeleteSpecial } from './pageops';
 import { buildMatch, searchText } from './search';
+import { changeEmail, confirmEmail, passwordReset, preferences, sendConfirmation } from './email';
+import { emailEnabled } from './mail';
 import { captchaHtml, captchaSiteKey, getAbuseLog, logAbuse, needsCaptcha, pingLimiter, verifyCaptcha } from './antispam';
 import { getWatchedTitles, markAllSeen, removeFromWatchlist, replaceWatchlist } from './watchlist';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
@@ -73,9 +75,9 @@ const userLogin: Handler = async (ctx) => {
     ],
   });
   const create = specialPage('CreateAccount');
-  const after = can(ctx.user, 'createaccount')
-    ? `<p class="mw-createacct-benefits">Don't have an account? ${link(create, 'Join ' + config.siteName)}</p>`
-    : undefined;
+  const after =
+    (emailEnabled() ? `<p class="mw-passwordreset-link">${link(specialPage('PasswordReset'), 'Forgot your password?')}</p>` : '') +
+    (can(ctx.user, 'createaccount') ? `<p class="mw-createacct-benefits">Don't have an account? ${link(create, 'Join ' + config.siteName)}</p>` : '') || undefined;
   if (!ctx.user.isAnon && !ctx.isPost) {
     return formView(ctx, 'UserLogin', 'Log in', null, { intro: `<p>You are already logged in as <b>${escapeHtml(ctx.user.name)}</b>.</p>` });
   }
@@ -124,7 +126,10 @@ const createAccount: Handler = async (ctx) => {
       { type: 'text', name: 'wpName', label: 'Username', value: name, required: true, autocomplete: 'username', autofocus: true },
       { type: 'password', name: 'wpPassword', label: 'Password', required: true, autocomplete: 'new-password', help: `At least ${config.minPasswordLength} characters.` },
       { type: 'password', name: 'retype', label: 'Confirm password', required: true, autocomplete: 'new-password' },
-      { type: 'email', name: 'email', label: 'Email address (optional)', value: email, autocomplete: 'email' },
+      {
+        type: 'email', name: 'email', label: 'Email address (optional)', value: email, autocomplete: 'email',
+        help: emailEnabled() ? 'Needed to reset your password if you forget it. We will send a link to confirm it.' : undefined,
+      },
       ...(needsCaptcha(ctx, 'createAccount') ? [{ type: 'html' as const, name: 'captcha', html: captchaHtml(captchaSiteKey()!) }] : []),
     ],
   });
@@ -192,6 +197,7 @@ const createAccount: Handler = async (ctx) => {
   }
   await ctx.db.batch(statements);
   await createSession(ctx.db, ctx.astro.cookies, row.user_id, ctx.secure);
+  if (email) await sendConfirmation(ctx, { user_id: row.user_id, user_name: name }, email);
   return ctx.redirect(ctx.param('returnto') ? returnTo(ctx) : userPage(name).url(), 303);
 };
 
@@ -994,6 +1000,10 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'UserLogin', heading: 'Log in', group: 'Login / create account', handler: userLogin, public: true },
   { name: 'CreateAccount', heading: 'Create account', group: 'Login / create account', handler: createAccount, public: true },
   { name: 'UserLogout', heading: 'Log out', group: 'Login / create account', handler: userLogout, public: true, restricted: (c) => !c.user.isAnon },
+  { name: 'PasswordReset', heading: 'Reset password', group: 'Login / create account', handler: passwordReset, public: true, restricted: () => emailEnabled() },
+  { name: 'ConfirmEmail', heading: 'Confirm email address', group: 'Users and rights', handler: confirmEmail, public: true, restricted: (c) => emailEnabled() && !c.user.isAnon },
+  { name: 'ChangeEmail', heading: 'Change or remove email address', group: 'Users and rights', handler: changeEmail, restricted: (c) => !c.user.isAnon },
+  { name: 'Preferences', heading: 'Preferences', group: 'Users and rights', handler: preferences, restricted: (c) => !c.user.isAnon },
   { name: 'ChangePassword', heading: 'Change password', group: 'Login / create account', handler: changePassword, restricted: (c) => !c.user.isAnon },
   { name: 'RecentChanges', heading: 'Recent changes', group: 'Recent changes and logs', handler: recentChanges },
   { name: 'Watchlist', heading: 'Watchlist', group: 'Recent changes and logs', handler: watchlist, restricted: (c) => !c.user.isAnon },
@@ -1037,6 +1047,8 @@ const ALIASES: Record<string, string> = {
   ipblocklist: 'BlockList',
   listusers: 'ListUsers',
   randompage: 'Random',
+  resetpass: 'PasswordReset',
+  mypreferences: 'Preferences',
   movepage: 'MovePage',
 };
 

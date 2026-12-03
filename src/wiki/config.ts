@@ -107,6 +107,9 @@ export const config = {
     rollback: { user: [10, 60] },
     purge: { anon: [30, 60] },
     createaccount: { ip: [6, 86400] },
+    mailpassword: { ip: [5, 3600] },
+    confirmemail: { newbie: [3, 86400], user: [10, 86400] },
+    changeemail: { newbie: [1, 86400], user: [4, 86400] },
   } as Record<string, Record<string, [number, number]>>,
 
   /**
@@ -124,6 +127,10 @@ export const config = {
    * sysops) never see it.
    */
   captcha: { createAccount: true, addUrl: true },
+
+  /** Lifetime in seconds of email confirmation links (7 days) and password reset links (1 hour). */
+  emailConfirmationExpiry: 7 * 24 * 3600,
+  passwordResetExpiry: 3600,
 
   /** Max page size in bytes ($wgMaxArticleSize, MediaWiki default 2 MiB). */
   maxArticleSize: 2 * 1024 * 1024,

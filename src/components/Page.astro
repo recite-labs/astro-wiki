@@ -147,7 +147,7 @@ const editSuffix = view.kind === 'edit' && !view.errors.length && view.section ?
                 <li><a href={userTalkPage(user.name).url()}>Talk</a></li>
                 <li><a href={specialPage('Watchlist').url()} id="pt-watchlist">Watchlist</a></li>
                 <li><a href={specialPage('Contributions', user.name).url()}>Contributions</a></li>
-                <li><a href={specialPage('ChangePassword').url()}>Password</a></li>
+                <li><a href={specialPage('Preferences').url()} id="pt-preferences">Preferences</a></li>
                 <li>
                   <form method="post" action={specialPage('UserLogout').url(returnto ? { returnto } : undefined)} class="logout-form">
                     <input type="hidden" name="wpEditToken" value={ctx.csrfToken} />

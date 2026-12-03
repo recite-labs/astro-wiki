@@ -43,6 +43,10 @@ export interface UserRow {
   user_name: string;
   user_password: string;
   user_email: string | null;
+  /** When the email address was confirmed (null = unconfirmed). */
+  user_email_authenticated: string | null;
+  /** JSON preferences (see userOptions in email.ts). */
+  user_options: string;
   user_registration: string;
   user_editcount: number;
   user_touched: string;
