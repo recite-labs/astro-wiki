@@ -1,0 +1,135 @@
+# AstroWiki
+
+A MediaWiki-style wiki engine rebuilt on [Astro](https://astro.build), running on
+Cloudflare Workers with its data in Cloudflare D1.
+
+It is not a port of MediaWiki's PHP code: PHP doesn't run on Workers. It reimplements the core of
+MediaWiki in TypeScript. That covers wikitext, URLs, page history, diffs, accounts and permissions,
+and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_groups`,
+`page_restrictions`, `logging`, …), so the wiki behaves the way MediaWiki users expect.
+
+## Features
+
+**Reading and editing**
+
+- Wikitext parser modelled on MediaWiki's legacy `Parser.php`:
+  - bold/italic (including the apostrophe rules), headings with a TOC and `[edit]` section links
+  - internal links with link trails, red links for missing pages, interwiki prefixes and categories
+  - external and bare links
+  - lists, definition lists and indents, `{| tables |}`
+  - `<nowiki>`, `<pre>`, leading-space pre, `<syntaxhighlight>`
+  - `#REDIRECT`, magic words (`__NOTOC__`, `{{PAGENAME}}`, …)
+  - signatures (`~~~~`) and the pipe trick on save
+- HTML sanitizer: an allowlist of tags and attributes, CSS checks and tag balancing, following
+  MediaWiki's `Sanitizer.php`.
+- Editing: preview, "show changes", section editing (`&section=N`) and "Add topic" on talk pages.
+  The edit conflict check is atomic. Edits to different sections are merged automatically.
+- History with "compare selected revisions", MediaWiki-style two-column diffs with word-level
+  highlighting, old revisions, and `action=raw`.
+- MediaWiki URLs: `/wiki/Title` and `/w/index.php?title=…&action=edit|history|raw|protect`, plus
+  `&diff=…&oldid=…`.
+
+**Accounts and permissions**
+
+- Accounts: sign up, log in and log out, change password, login throttling.
+  - Passwords are hashed with PBKDF2-SHA256.
+  - Sessions live in D1.
+  - Forms are protected with CSRF tokens and Astro's origin check.
+- `$wgGroupPermissions`-style rights in `src/wiki/config.ts`:
+  - built-in groups `*`, `user`, `autoconfirmed`, `sysop` and `bureaucrat`
+  - the first account created becomes sysop and bureaucrat
+- Page protection (semi or full, with expiry, including protection against creating a title),
+  blocks for users and IPs (with expiry, optionally preventing account creation), user rights
+  management, and logs for all of these.
+
+**Special pages**
+
+RecentChanges, Contributions, AllPages, Search, Random, ListUsers, UserRights, Block, Unblock,
+BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
+
+**Skin**
+
+A lightweight take on MediaWiki's Vector skin, with dark mode and a mobile layout. The pages need
+no client-side JavaScript.
+
+### Not implemented yet
+
+Template transclusion and parser functions (`{{Foo}}` renders as a link to the template), `<ref>`
+and references, file uploads and images, categories as page listings, page move and delete,
+watchlists, preferences, email, the MediaWiki API (`api.php`), and caching of parsed output.
+
+## Run locally
+
+```bash
+npm install
+npm run db:migrate:local   # creates the local D1 database (.wrangler/state)
+npm run dev                # http://localhost:4321
+```
+
+Create an account. The first one becomes the administrator.
+
+## Deploy to Cloudflare
+
+```bash
+npx wrangler login
+npx wrangler d1 create astrowiki          # copy the database_id into wrangler.jsonc
+npm run db:migrate:remote
+npm run deploy
+```
+
+Create your account as soon as the deploy finishes: whoever signs up first becomes the
+administrator.
+
+> PBKDF2 runs at 100,000 iterations by default, the maximum Workers allows. On the Workers Free
+> plan's CPU limit this can make login and sign-up fail. Lower `passwordIterations` in
+> `src/wiki/config.ts` if that happens. Existing hashes keep working because the iteration count is
+> stored with each hash.
+
+## Configuration
+
+Everything that would live in `LocalSettings.php` is in `src/wiki/config.ts`: site name, project
+namespace name, group permissions, autoconfirm thresholds, sidebar, interwiki prefixes and password
+policy. Anonymous editing is off by default. Set `'*': { edit: true, createpage: true, createtalk: true }`
+to turn it on.
+
+## Tests
+
+```bash
+npm test                    # parser, sanitizer, sections, titles (Vitest)
+npm run db:reset:local && npm run dev
+npm run test:e2e            # Playwright flows against the dev server (first account must be new)
+```
+
+The end-to-end suite covers:
+
+- sign-up and the admin bootstrap
+- editing, section editing, preview and diffs
+- history and old revisions
+- edit conflicts and automatic section merging
+- talk-page topics and signatures
+- protection, blocks and user rights
+- CSRF and XSS attempts
+- redirects, search and special pages
+- login throttling, logging out and logging back in
+
+## Layout
+
+```
+migrations/            D1 schema (MediaWiki-style tables)
+src/wiki/config.ts     LocalSettings equivalent
+src/wiki/parser.ts     wikitext → HTML
+src/wiki/sanitizer.ts  HTML allowlist, CSS checks, tag balancing
+src/wiki/actions.ts    view, edit/submit, history, diff, raw, protect
+src/wiki/specials.ts   special pages
+src/wiki/dispatch.ts   /wiki/… and /w/index.php routing
+src/wiki/db.ts         D1 queries
+src/wiki/auth.ts       passwords, sessions, CSRF, login throttle
+src/wiki/user.ts       rights and edit permission checks
+src/components/        the skin and view components
+```
+
+## License
+
+GPL-2.0-or-later, the same license as MediaWiki. Parts of the parser are ports of algorithms
+from MediaWiki's `Parser.php` and `Sanitizer.php`. AstroWiki is not affiliated with MediaWiki or
+the Wikimedia Foundation.

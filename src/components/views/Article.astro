@@ -1,0 +1,16 @@
+---
+import type { ArticleView } from '../../wiki/views';
+interface Props { view: ArticleView }
+const { view } = Astro.props;
+---
+<div class="mw-parser-output" set:html={view.html} />
+{view.categories.length > 0 && (
+  <div id="catlinks" class="catlinks">
+    {view.categories.length === 1 ? 'Category' : 'Categories'}:
+    <ul>
+      {view.categories.map((c) => (
+        <li><a href={c.exists ? c.title.url() : c.title.url({ action: 'edit', redlink: 1 })} class:list={[{ new: !c.exists }]}>{c.title.text}</a></li>
+      ))}
+    </ul>
+  </div>
+)}

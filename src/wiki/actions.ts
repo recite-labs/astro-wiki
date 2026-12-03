@@ -1,0 +1,518 @@
+/**
+ * Page actions: view, edit/submit, history, diff, raw, protect.
+ */
+import { config } from './config';
+import type { Ctx } from './context';
+import {
+  byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage,
+  getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
+} from './db';
+import { diffRows } from './diff';
+import { logListHtml, userLinkHtml } from './format';
+import { escapeAttr, escapeHtml } from './html';
+import { getRedirectTarget, parse, preSaveTransform } from './parser';
+import { getSection, replaceSection, sectionHeading } from './sections';
+import { formatTime, parseExpiry } from './time';
+import { NS, Title } from './title';
+import { can, editPermissionErrors, PROTECTION_LEVELS } from './user';
+import { errorView, type ArticleView, type DiffView, type EditView, type HistoryView, type ProtectView, type View } from './views';
+
+export async function render(ctx: Ctx, text: string, title: Title, editSections: boolean) {
+  return parse(text, {
+    title,
+    editSections,
+    linkExists: (titles) => pagesExist(ctx.db, titles),
+  });
+}
+
+async function tabState(ctx: Ctx, title: Title) {
+  const subject = title.subjectPage();
+  const talk = title.talkPage();
+  const existing = await pagesExist(ctx.db, [subject, talk]);
+  return { pageExists: existing.has(title.key), talkExists: existing.has(talk.key), subjectExists: existing.has(subject.key) };
+}
+
+// ---- view -----------------------------------------------------------------------------------
+
+export async function viewAction(ctx: Ctx, title: Title): Promise<View | Response> {
+  const oldidParam = ctx.param('oldid');
+  if (oldidParam) {
+    const rev = await getRevision(ctx.db, Number(oldidParam));
+    if (!rev) return errorView('Revision not found', `The revision #${escapeHtml(oldidParam)} of the page does not exist.`, 404, title);
+    const revTitle = Title.make(rev.page_namespace!, rev.page_title!);
+    return renderRevision(ctx, revTitle, rev, null);
+  }
+
+  const page = await getPage(ctx.db, title);
+  if (!page) {
+    const tabs = await tabState(ctx, title);
+    const restriction = await getEditRestriction(ctx.db, title, null);
+    const errors = await editPermissionErrors(ctx.db, ctx.user, title, null);
+    return {
+      kind: 'missing',
+      heading: title.prefixedText,
+      title,
+      action: 'view',
+      status: 404,
+      noindex: true,
+      canCreate: errors.length === 0,
+      protectedLevel: restriction?.level ?? null,
+      ...tabs,
+    };
+  }
+
+  const rev = await getRevision(ctx.db, page.page_latest);
+  if (!rev) return errorView('Error', 'The current revision of this page is missing.', 500, title);
+
+  // Follow redirects (one hop), unless ?redirect=no.
+  if (page.page_is_redirect && ctx.param('redirect') !== 'no') {
+    const target = getRedirectTarget(rev.rev_content ?? '');
+    if (target) {
+      if (target.isExternal || target.isSpecial) return ctx.redirect(target.url());
+      const targetPage = await getPage(ctx.db, target);
+      const targetRev = targetPage ? await getRevision(ctx.db, targetPage.page_latest) : null;
+      const from = `<span class="mw-redirectedfrom">(Redirected from <a href="${escapeAttr(title.url({ redirect: 'no' }))}" class="mw-redirect">${escapeHtml(title.prefixedText)}</a>)</span>`;
+      if (targetPage && targetRev) {
+        const view = await renderRevision(ctx, target, targetRev, targetPage);
+        if ('kind' in view && view.kind === 'article') view.subtitle = from + (view.subtitle ?? '');
+        return view;
+      }
+      // Redirect to a missing page: show the redirect page itself.
+    }
+  }
+  return renderRevision(ctx, title, rev, page);
+}
+
+async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: PageRow | null): Promise<View> {
+  const isLatest = rev.rev_id === rev.page_latest;
+  const text = rev.rev_content ?? '';
+  const out = await render(ctx, text, title, isLatest);
+  const tabs = await tabState(ctx, title);
+  const restriction = page ? await getEditRestriction(ctx.db, title, page) : null;
+
+  const catExists = await pagesExist(ctx.db, out.categories);
+  let html = out.html;
+  if (out.redirect) {
+    const t = out.redirect;
+    const exists = t.isExternal || (await pagesExist(ctx.db, [t])).has(t.key);
+    const href = exists ? t.url() : t.url({ action: 'edit', redlink: 1 });
+    html =
+      `<div class="redirectMsg"><p>Redirect to:</p><ul class="redirectText"><li><a href="${escapeAttr(href)}"${exists ? '' : ' class="new"'}>${escapeHtml(
+        t.prefixedText + (t.fragment ? '#' + t.fragment : ''),
+      )}</a></li></ul></div>` + html;
+  }
+
+  let subtitle: string | undefined;
+  if (!isLatest) {
+    const prev = await getAdjacentRevisionId(ctx.db, rev.rev_page, rev.rev_id, 'prev');
+    const next = await getAdjacentRevisionId(ctx.db, rev.rev_page, rev.rev_id, 'next');
+    const link = (href: string, label: string) => `<a href="${escapeAttr(href)}">${label}</a>`;
+    subtitle =
+      `<div class="mw-revision"><div id="mw-revision-info">Revision as of ${escapeHtml(formatTime(rev.rev_timestamp))} by ${userLinkHtml(rev.actor_name, !rev.actor_user)}` +
+      (rev.rev_comment ? ` <span class="comment">(${escapeHtml(rev.rev_comment)})</span>` : '') +
+      `</div><div id="mw-revision-nav">(` +
+      (prev ? link(title.url({ diff: 'prev', oldid: rev.rev_id }), 'diff') + ') ' + link(title.url({ oldid: prev }), '← Older revision') : 'diff) ← Older revision') +
+      ' | ' + link(title.url(), 'Latest revision') + ' (' + link(title.url({ diff: 'cur', oldid: rev.rev_id }), 'diff') + ') | ' +
+      (next ? link(title.url({ oldid: next }), 'Newer revision →') + ' (' + link(title.url({ diff: 'next', oldid: rev.rev_id }), 'diff') + ')' : 'Newer revision → (diff)') +
+      `</div></div>`;
+  }
+
+  const view: ArticleView = {
+    kind: 'article',
+    heading: title.prefixedText,
+    title,
+    action: 'view',
+    html,
+    headings: out.headings,
+    categories: out.categories.map((c) => ({ title: c, exists: catExists.has(c.key) })),
+    revision: { id: rev.rev_id, timestamp: rev.rev_timestamp, isLatest, userName: rev.actor_name, comment: rev.rev_comment },
+    redirectTarget: out.redirect,
+    protectedLevel: restriction?.level ?? null,
+    subtitle,
+    noindex: !isLatest,
+    ...tabs,
+  };
+  return view;
+}
+
+// ---- raw ------------------------------------------------------------------------------------
+
+export async function rawAction(ctx: Ctx, title: Title): Promise<Response> {
+  const oldid = ctx.param('oldid');
+  let text: string | null = null;
+  if (oldid) {
+    text = (await getRevision(ctx.db, Number(oldid)))?.rev_content ?? null;
+  } else {
+    const page = await getPage(ctx.db, title);
+    if (page) text = (await getRevision(ctx.db, page.page_latest))?.rev_content ?? null;
+  }
+  if (text === null) return new Response('', { status: 404, headers: { 'Content-Type': 'text/x-wiki; charset=UTF-8' } });
+  return new Response(text, { headers: { 'Content-Type': 'text/x-wiki; charset=UTF-8', 'Cache-Control': 'private, max-age=0' } });
+}
+
+// ---- edit / submit --------------------------------------------------------------------------
+
+export async function editAction(ctx: Ctx, title: Title): Promise<View | Response> {
+  if (!title.canExist) return errorView('Bad title', 'This page cannot be edited.', 400, title);
+  const db = ctx.db;
+  const page = await getPage(db, title);
+  const latest = page ? await getRevision(db, page.page_latest) : null;
+  const tabs = await tabState(ctx, title);
+  const restriction = await getEditRestriction(db, title, page);
+  const errors = await editPermissionErrors(db, ctx.user, title, page);
+  const sectionParam = ctx.param('section') ?? ctx.param('wpSection') ?? '';
+  const section = sectionParam === 'new' ? 'new' : /^\d+$/.test(sectionParam) ? sectionParam : '';
+  const canMinor = !ctx.user.isAnon && can(ctx.user, 'minoredit') && !!page;
+
+  const base: Omit<EditView, 'text' | 'baseRevId'> = {
+    kind: 'edit',
+    heading: title.prefixedText,
+    title,
+    action: 'edit',
+    noindex: true,
+    summary: '',
+    minor: false,
+    canMinor,
+    section,
+    errors,
+    notices: [],
+    isNew: !page,
+    protectedLevel: restriction?.level ?? null,
+    ...tabs,
+  };
+
+  if (!ctx.isPost) {
+    let text = latest?.rev_content ?? '';
+    let oldid: number | undefined;
+    const oldidParam = ctx.param('oldid');
+    if (oldidParam && page) {
+      const old = await getRevision(db, Number(oldidParam));
+      if (old && old.rev_page === page.page_id && old.rev_id !== page.page_latest) {
+        text = old.rev_content ?? '';
+        oldid = old.rev_id;
+        base.notices.push(
+          `<strong>Warning:</strong> You are editing an out-of-date revision of this page (${escapeHtml(formatTime(old.rev_timestamp))}). If you publish it, any changes made since this revision will be lost.`,
+        );
+      }
+    }
+    if (section === 'new') {
+      text = '';
+    } else if (section) {
+      const s = getSection(text, Number(section));
+      if (s === null) return errorView('Section not found', `There is no section ${escapeHtml(section)} on this page.`, 404, title);
+      text = s;
+      base.summary = `/* ${sectionHeading(latest?.rev_content ?? '', Number(section)) ?? ''} */ `;
+    }
+    if (!page && title.ns === NS.MEDIAWIKI) text = '';
+    return { ...base, text, baseRevId: page?.page_latest ?? 0, oldid };
+  }
+
+  // POST: action=submit
+  const text = (ctx.param('wpTextbox1') ?? '').replace(/\r\n?/g, '\n');
+  const summary = (ctx.param('wpSummary') ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const minor = canMinor && ctx.param('wpMinoredit') === '1';
+  const baseRevId = Number(ctx.param('wpBaseRevId') ?? 0) || 0;
+  const view: EditView = { ...base, text, summary, minor, baseRevId };
+
+  if (!ctx.tokenOk()) {
+    view.notices.push('Sorry! We could not process your edit due to a loss of session data. Please try again. If it still does not work, try logging out and logging back in.');
+    view.status = 400;
+    return view;
+  }
+
+  const sectionNum = section && section !== 'new' ? Number(section) : null;
+  const sectionTitle = section === 'new' ? summary : null;
+
+  if (ctx.param('wpPreview') !== null) {
+    let previewText = text;
+    if (section === 'new' && sectionTitle) previewText = `== ${sectionTitle} ==\n\n${text}`;
+    const pst = preSaveTransform(previewText, ctx.user.name, ctx.user.isAnon);
+    view.previewHtml = (await render(ctx, pst, title, false)).html;
+    return view;
+  }
+  if (ctx.param('wpDiff') !== null) {
+    const current = latest?.rev_content ?? '';
+    const before = sectionNum !== null ? getSection(current, sectionNum) ?? '' : section === 'new' ? '' : current;
+    view.diff = diffRows(before, text);
+    return view;
+  }
+
+  // Save.
+  if (errors.length) {
+    view.status = 403;
+    return view;
+  }
+  if (byteLength(text) > config.maxArticleSize) {
+    view.notices.push(`The text you have submitted is too long (maximum ${config.maxArticleSize / 1024} KiB).`);
+    return view;
+  }
+
+  let fullText: string;
+  let effectiveBase = baseRevId;
+  const current = latest?.rev_content ?? '';
+  if (section === 'new') {
+    if (!text.trim()) {
+      view.notices.push('You must enter some text for the new section.');
+      return view;
+    }
+    const heading = sectionTitle ? `== ${sectionTitle} ==\n\n` : '';
+    fullText = current ? `${current.replace(/\s+$/, '')}\n\n${heading}${text}` : `${heading}${text}`;
+    effectiveBase = page?.page_latest ?? 0; // adding a section never conflicts
+  } else if (sectionNum !== null) {
+    if (!page || !latest) return errorView('Section not found', 'This page does not exist.', 404, title);
+    let baseText = current;
+    if (baseRevId && baseRevId !== page.page_latest) {
+      // Someone saved meanwhile. If our section is unchanged since our base, merge automatically.
+      const baseRev = await getRevision(db, baseRevId);
+      const was = baseRev ? getSection(baseRev.rev_content ?? '', sectionNum) : null;
+      const now = getSection(current, sectionNum);
+      if (was !== null && was === now) effectiveBase = page.page_latest;
+      else baseText = current;
+    }
+    const replaced = replaceSection(baseText, sectionNum, text);
+    if (replaced === null) {
+      view.notices.push('The section you were editing no longer exists.');
+      return view;
+    }
+    fullText = replaced;
+  } else {
+    fullText = text;
+  }
+
+  if (!page && !fullText.trim()) {
+    view.notices.push('You cannot create an empty page.');
+    return view;
+  }
+
+  fullText = preSaveTransform(fullText, ctx.user.name, ctx.user.isAnon);
+  let finalSummary = summary;
+  if (section === 'new' && sectionTitle) finalSummary = `/* ${sectionTitle} */ new section`;
+  if (!finalSummary && !page) finalSummary = autoSummaryForNew(fullText);
+  if (!finalSummary && page && !fullText.trim()) finalSummary = 'Blanked the page';
+
+  const actorId = await getOrCreateActor(db, ctx.user.isAnon ? null : ctx.user.id, ctx.user.name);
+  const result = await saveRevision(db, {
+    title,
+    text: fullText,
+    summary: finalSummary,
+    minor,
+    actorId,
+    userId: ctx.user.isAnon ? null : ctx.user.id,
+    baseRevId: effectiveBase,
+    isRedirect: !!getRedirectTarget(fullText),
+  });
+
+  if (result.status === 'conflict') {
+    const fresh = await getPage(db, title);
+    const freshRev = fresh ? await getRevision(db, fresh.page_latest) : null;
+    const freshText = freshRev?.rev_content ?? '';
+    return {
+      ...view,
+      heading: title.prefixedText,
+      headingPrefix: 'Edit conflict: ',
+      text: sectionNum !== null ? getSection(freshText, sectionNum) ?? freshText : freshText,
+      baseRevId: fresh?.page_latest ?? 0,
+      isNew: !fresh,
+      conflict: { yourText: text },
+      diff: diffRows(sectionNum !== null ? getSection(freshText, sectionNum) ?? '' : freshText, text),
+      notices: [
+        'Someone else has changed this page since you started editing it. The upper text area contains the page text as it currently exists. Your changes are shown in the lower text area. You will have to merge your changes into the existing text. <strong>Only</strong> the text in the upper text area will be saved.',
+      ],
+      status: 409,
+    };
+  }
+
+  let anchor = '';
+  if (sectionNum !== null) {
+    const h = /^(={1,6})(.+?)\1\s*$/m.exec(text)?.[2]?.trim();
+    if (h) anchor = '#' + h.replace(/ /g, '_');
+  } else if (section === 'new' && sectionTitle) {
+    anchor = '#' + sectionTitle.replace(/ /g, '_');
+  }
+  const after = getRedirectTarget(fullText) ? title.url({ redirect: 'no' }) : title.url();
+  return ctx.redirect(after + (anchor ? encodeURI(anchor) : ''), 303);
+}
+
+function autoSummaryForNew(text: string): string {
+  const target = getRedirectTarget(text);
+  if (target) return `Redirected page to [[${target.prefixedText}]]`;
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return `Created page with "${flat.length > 150 ? flat.slice(0, 150) + '…' : flat}"`;
+}
+
+// ---- history --------------------------------------------------------------------------------
+
+export async function historyAction(ctx: Ctx, title: Title): Promise<View> {
+  const page = await getPage(ctx.db, title);
+  const tabs = await tabState(ctx, title);
+  if (!page) {
+    return {
+      kind: 'message',
+      heading: title.prefixedText,
+      headingPrefix: 'Revision history of ',
+      title,
+      action: 'history',
+      status: 404,
+      html: '<p>There is no revision history for this page, which may have been deleted or moved.</p>',
+      noindex: true,
+      ...tabs,
+    };
+  }
+  const limit = Math.min(Math.max(Number(ctx.param('limit')) || 50, 1), 500);
+  const offset = Number(ctx.param('offset')) || undefined;
+  const rows = await getHistory(ctx.db, page.page_id, limit + 1, offset);
+  const view: HistoryView = {
+    kind: 'history',
+    heading: title.prefixedText,
+    headingPrefix: 'Revision history of ',
+    title,
+    action: 'history',
+    rows: rows.slice(0, limit),
+    latestId: page.page_latest,
+    nextOffset: rows.length > limit ? rows[limit - 1].rev_id : null,
+    limit,
+    noindex: true,
+    ...tabs,
+  };
+  return view;
+}
+
+// ---- diff -----------------------------------------------------------------------------------
+
+export async function diffAction(ctx: Ctx, title: Title): Promise<View> {
+  const db = ctx.db;
+  const diffParam = ctx.param('diff') ?? '';
+  const oldidParam = ctx.param('oldid');
+  let oldRev: RevisionRow | null = null;
+  let newRev: RevisionRow | null = null;
+
+  const load = (id: number | null) => (id ? getRevision(db, id) : Promise.resolve(null));
+
+  if (oldidParam && /^\d+$/.test(oldidParam)) {
+    const base = await load(Number(oldidParam));
+    if (!base) return errorView('Revision not found', 'The revision you asked for does not exist.', 404, title);
+    if (diffParam === 'prev') {
+      newRev = base;
+      oldRev = await load(await getAdjacentRevisionId(db, base.rev_page, base.rev_id, 'prev'));
+    } else if (diffParam === 'next') {
+      oldRev = base;
+      newRev = (await load(await getAdjacentRevisionId(db, base.rev_page, base.rev_id, 'next'))) ?? base;
+    } else if (diffParam === 'cur' || diffParam === '0' || diffParam === '') {
+      oldRev = base;
+      newRev = await load(base.page_latest!);
+    } else if (/^\d+$/.test(diffParam)) {
+      oldRev = base;
+      newRev = await load(Number(diffParam));
+    }
+  } else if (/^\d+$/.test(diffParam)) {
+    newRev = await load(Number(diffParam));
+    if (newRev) oldRev = await load(await getAdjacentRevisionId(db, newRev.rev_page, newRev.rev_id, 'prev'));
+  } else if (diffParam === 'cur' || diffParam === 'prev') {
+    const page = await getPage(db, title);
+    newRev = page ? await load(page.page_latest) : null;
+    if (newRev) oldRev = await load(await getAdjacentRevisionId(db, newRev.rev_page, newRev.rev_id, 'prev'));
+  }
+  if (!newRev) return errorView('Revision not found', 'The revision you asked for does not exist.', 404, title);
+
+  // Show the older revision on the left.
+  if (oldRev && oldRev.rev_id > newRev.rev_id) [oldRev, newRev] = [newRev, oldRev];
+
+  const pageTitle = Title.make(newRev.page_namespace!, newRev.page_title!);
+  const tabs = await tabState(ctx, pageTitle);
+  const rows = diffRows(oldRev?.rev_content ?? '', newRev.rev_content ?? '');
+  const diffOnly = ctx.param('diffonly') === '1';
+  const renderedHtml = diffOnly ? null : (await render(ctx, newRev.rev_content ?? '', pageTitle, false)).html;
+
+  const view: DiffView = {
+    kind: 'diff',
+    heading: pageTitle.prefixedText,
+    headingPrefix: 'Difference between revisions of ',
+    title: pageTitle,
+    action: 'history',
+    oldRev,
+    newRev,
+    rows,
+    prevId: oldRev ? await getAdjacentRevisionId(db, oldRev.rev_page, oldRev.rev_id, 'prev') : null,
+    nextId: await getAdjacentRevisionId(db, newRev.rev_page, newRev.rev_id, 'next'),
+    latestId: newRev.page_latest!,
+    renderedHtml,
+    noindex: true,
+    ...tabs,
+  };
+  return view;
+}
+
+// ---- protect --------------------------------------------------------------------------------
+
+export async function protectAction(ctx: Ctx, title: Title): Promise<View | Response> {
+  const db = ctx.db;
+  if (!title.canExist) return errorView('Bad title', 'This page cannot be protected.', 400, title);
+  const page = await getPage(db, title);
+  const tabs = await tabState(ctx, title);
+  const current = await getEditRestriction(db, title, page);
+  const view: ProtectView = {
+    kind: 'protect',
+    heading: title.prefixedText,
+    headingPrefix: can(ctx.user, 'protect') ? 'Change protection level of ' : 'View protection level of ',
+    title,
+    action: 'protect',
+    currentLevel: current?.level ?? '',
+    currentExpiry: current?.expiry ?? null,
+    notices: [],
+    logHtml: logListHtml(await getLogs(db, { type: 'protect', title, limit: 10 })),
+    noindex: true,
+    ...tabs,
+  };
+  if (!ctx.isPost) return view;
+
+  if (!can(ctx.user, 'protect')) return errorView('Permission error', 'You do not have permission to change protection levels.', 403, title);
+  if (!ctx.tokenOk()) {
+    view.notices.push('Session data was lost. Please try again.');
+    return view;
+  }
+  const level = ctx.param('mwProtect-level-edit') ?? '';
+  if (!PROTECTION_LEVELS.some(([l]) => l === level)) {
+    view.notices.push('Invalid protection level.');
+    return view;
+  }
+  const expiry = parseExpiry(ctx.param('mwProtect-expiry') ?? 'infinite');
+  if (expiry === undefined) {
+    view.notices.push('Invalid expiry time.');
+    return view;
+  }
+  const reason = (ctx.param('mwProtect-reason') ?? '').trim();
+  const actorId = await getOrCreateActor(db, ctx.user.id, ctx.user.name);
+  const statements: D1PreparedStatement[] = [];
+  if (page) {
+    statements.push(
+      level
+        ? db
+            .prepare(`INSERT INTO page_restrictions (pr_page, pr_type, pr_level, pr_expiry) VALUES (?, 'edit', ?, ?)
+                      ON CONFLICT (pr_page, pr_type) DO UPDATE SET pr_level = excluded.pr_level, pr_expiry = excluded.pr_expiry`)
+            .bind(page.page_id, level, expiry)
+        : db.prepare(`DELETE FROM page_restrictions WHERE pr_page = ? AND pr_type = 'edit'`).bind(page.page_id),
+    );
+  } else {
+    statements.push(
+      level
+        ? db
+            .prepare(`INSERT INTO protected_titles (pt_namespace, pt_title, pt_level, pt_expiry) VALUES (?, ?, ?, ?)
+                      ON CONFLICT (pt_namespace, pt_title) DO UPDATE SET pt_level = excluded.pt_level, pt_expiry = excluded.pt_expiry`)
+            .bind(title.ns, title.dbKey, level, expiry)
+        : db.prepare('DELETE FROM protected_titles WHERE pt_namespace = ? AND pt_title = ?').bind(title.ns, title.dbKey),
+    );
+  }
+  statements.push(
+    logStatement(db, {
+      type: 'protect',
+      action: level ? (current ? 'modify' : 'protect') : 'unprotect',
+      actorId,
+      title,
+      comment: reason,
+      params: { level, expiry, create: !page },
+    }),
+  );
+  await db.batch(statements);
+  return ctx.redirect(title.url(), 303);
+}
+

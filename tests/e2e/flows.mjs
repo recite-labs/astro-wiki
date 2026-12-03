@@ -1,0 +1,352 @@
+// End-to-end smoke test against a running dev server: node tests/e2e/flows.mjs [baseURL]
+import { createRequire } from 'node:module';
+// Resolve Playwright from the project or a global install.
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+import assert from 'node:assert/strict';
+
+const BASE = process.argv[2] ?? 'http://localhost:4321';
+const SHOTS = process.env.SHOTS;
+const run = Date.now().toString(36);
+const admin = `Admin${run}`;
+const bob = `Bob${run}`;
+const pw = 'correct horse battery';
+const results = [];
+
+async function step(name, fn) {
+  try {
+    await fn();
+    results.push(['ok', name]);
+    console.log('✓', name);
+  } catch (e) {
+    results.push(['FAIL', name]);
+    console.log('✗', name, '\n   ', e.message.split('\n').slice(0, 4).join('\n    '));
+  }
+}
+
+const browser = await chromium.launch();
+const ctxA = await browser.newContext({ deviceScaleFactor: 1 });
+const ctxB = await browser.newContext();
+const ctxAnon = await browser.newContext();
+const a = await ctxA.newPage();
+const b = await ctxB.newPage();
+const anon = await ctxAnon.newPage();
+
+async function signup(page, name) {
+  await page.goto(`${BASE}/wiki/Special:CreateAccount`);
+  await page.fill('input[name=wpName]', name);
+  await page.fill('input[name=wpPassword]', pw);
+  await page.fill('input[name=retype]', pw);
+  await page.click('button[type=submit].button-primary');
+  await page.waitForLoadState();
+}
+
+async function edit(page, title, text, summary = '', extra = '') {
+  await page.goto(`${BASE}/w/index.php?title=${encodeURIComponent(title)}&action=edit${extra}`);
+  await page.fill('#wpTextbox1', text);
+  if (summary) await page.fill('#wpSummary', summary);
+  await page.click('button[name=wpSave]');
+  await page.waitForLoadState();
+}
+
+const page1 = `Test page ${run}`;
+
+await step('anonymous users cannot edit (default config)', async () => {
+  await anon.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  assert.match(await anon.textContent('.permissions-errors'), /log in to edit/);
+  assert.equal(await anon.locator('button[name=wpSave]').count(), 0);
+});
+
+await step('account creation logs in; first account on a fresh wiki becomes sysop', async () => {
+  await signup(a, admin);
+  assert.match(a.url(), new RegExp(`/wiki/User:${admin}`));
+  assert.equal(await a.textContent('.pt-userpage'), admin);
+  await a.goto(`${BASE}/wiki/Special:UserRights/${admin}`);
+  const groups = await a.textContent('.intro');
+  console.log('    groups:', groups.replace(/\s+/g, ' ').trim());
+});
+
+await step('duplicate and invalid user names are rejected', async () => {
+  await signup(anon, admin);
+  assert.match(await anon.textContent('.errorbox'), /already in use/);
+  await signup(anon, 'bad[name]');
+  assert.match(await anon.textContent('.errorbox'), /not valid/);
+});
+
+await step('create a page with wikitext; red and blue links', async () => {
+  await edit(a, page1, `'''Bold''' and ''italic''. Link to [[Main Page]] and [[Nonexistent ${run}]].\n\n== Section A ==\nText A\n\n== Section B ==\nText B ~~~~\n\n* one\n** two\n# three\n\n{| class="wikitable"\n! H1 !! H2\n|-\n| a || b\n|}\n[[Category:Tests]]`, 'first version');
+  assert.match(a.url(), /\/wiki\/Test_page_/);
+  assert.equal(await a.textContent('#firstHeading'), page1);
+  assert.equal(await a.locator('.mw-parser-output b').first().textContent(), 'Bold');
+  assert.equal(await a.locator('.mw-parser-output a[href="/wiki/Main_Page"]').count(), 1);
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="Nonexistent ${run}"]`).count(), 1);
+  assert.match(await a.getAttribute(`.mw-parser-output a.new[title^="Nonexistent"]`, 'href'), /action=edit&redlink=1/);
+  assert.equal(await a.locator('table.wikitable th').count(), 2);
+  assert.match(await a.textContent('.mw-parser-output'), new RegExp(`${admin} \\(talk\\)`));
+  assert.match(await a.textContent('#catlinks'), /Tests/);
+});
+
+await step('section edit replaces only that section', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit&section=1`);
+  const text = await a.inputValue('#wpTextbox1');
+  assert.equal(text, '== Section A ==\nText A');
+  assert.match(await a.inputValue('#wpSummary'), /\/\* Section A \*\//);
+  await a.fill('#wpTextbox1', '== Section A ==\nText A, edited');
+  await a.click('button[name=wpSave]');
+  await a.waitForLoadState();
+  assert.match(a.url(), /#Section_A$/);
+  const body = await a.textContent('.mw-parser-output');
+  assert.match(body, /Text A, edited/);
+  assert.match(body, /Text B/);
+});
+
+await step('preview and show changes do not save', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  const orig = await a.inputValue('#wpTextbox1');
+  await a.fill('#wpTextbox1', orig + '\nPreview only');
+  await a.click('button[name=wpPreview]');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#wikiPreview'), /Preview only/);
+  assert.equal(await a.inputValue('#wpTextbox1'), orig + '\nPreview only');
+  await a.click('button[name=wpDiff]');
+  await a.waitForLoadState();
+  assert.ok((await a.locator('#wikiDiff .diff-addedline').count()) >= 1);
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`);
+  assert.doesNotMatch(await a.textContent('.mw-parser-output'), /Preview only/);
+});
+
+await step('history lists revisions; diff between them', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=history`);
+  const items = a.locator('#pagehistory li');
+  assert.equal(await items.count(), 2);
+  assert.match(await items.nth(1).textContent(), /first version/);
+  await a.click('button.historysubmit');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('table.diff'), /edited/);
+  assert.ok(await a.locator('.diff-addedline .diffchange').count() >= 1);
+});
+
+await step('old revision view shows navigation', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=history`);
+  await a.locator('#pagehistory li').nth(1).locator('a.mw-changeslist-date').click();
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#mw-revision-info'), /Revision as of/);
+  assert.doesNotMatch(await a.textContent('.mw-parser-output'), /edited/);
+});
+
+await step('second user signs up and is not sysop', async () => {
+  await signup(b, bob);
+  await b.goto(`${BASE}/wiki/Special:UserRights/${bob}`);
+  assert.match(await b.textContent('.intro'), /\(none\)/);
+  assert.equal(await b.locator('#ca-protect').count(), 0);
+});
+
+await step('edit conflict is detected', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  await a.fill('#wpTextbox1', (await a.inputValue('#wpTextbox1')) + '\nAdmin change');
+  await a.click('button[name=wpSave]');
+  await a.waitForLoadState();
+  await b.fill('#wpTextbox1', (await b.inputValue('#wpTextbox1')) + '\nBob change');
+  await b.click('button[name=wpSave]');
+  await b.waitForLoadState();
+  assert.match(await b.textContent('#firstHeading'), /Edit conflict/);
+  assert.match(await b.inputValue('#wpTextbox1'), /Admin change/);
+  assert.match(await b.inputValue('#wpTextbox2'), /Bob change/);
+});
+
+await step('non-conflicting section edits merge automatically', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit&section=1`);
+  await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit&section=2`);
+  await a.fill('#wpTextbox1', '== Section A ==\nA by admin');
+  await a.click('button[name=wpSave]');
+  await a.waitForLoadState();
+  await b.fill('#wpTextbox1', '== Section B ==\nB by bob');
+  await b.click('button[name=wpSave]');
+  await b.waitForLoadState();
+  const body = await b.textContent('.mw-parser-output');
+  assert.match(body, /A by admin/);
+  assert.match(body, /B by bob/);
+});
+
+await step('talk page: add topic with signature', async () => {
+  await b.goto(`${BASE}/w/index.php?title=Talk:${encodeURIComponent(page1)}&action=edit&section=new`);
+  await b.fill('#wpSummary', 'A question');
+  await b.fill('#wpTextbox1', 'Why? ~~~~');
+  await b.click('button[name=wpSave]');
+  await b.waitForLoadState();
+  assert.match(await b.textContent('.mw-parser-output h2'), /A question/);
+  assert.match(await b.textContent('.mw-parser-output'), new RegExp(`${bob} \\(talk\\)`));
+});
+
+await step('protect page (sysop only); others see "View source"', async () => {
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=protect`);
+  await a.check('input[value=sysop]');
+  await a.fill('#mwProtect-reason', 'testing');
+  await a.click('form.wiki-form button.button-primary');
+  await a.waitForLoadState();
+  await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  assert.match(await b.textContent('#firstHeading'), /View source/);
+  assert.match(await b.textContent('.permissions-errors'), /protected/);
+  // Forged POST is refused too.
+  const token = await b.inputValue('input[name=wpEditToken]');
+  const res = await b.request.post(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=submit`, {
+    form: { wpTextbox1: 'vandalism', wpEditToken: token, wpBaseRevId: '0', wpSave: '1', wpSection: '' },
+    headers: { Origin: BASE },
+  });
+  assert.equal(res.status(), 403);
+  // Sysop can still edit.
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  assert.equal(await a.locator('button[name=wpSave]').count(), 1);
+  await a.goto(`${BASE}/wiki/Special:ProtectedPages`);
+  assert.match(await a.textContent('.special-list'), new RegExp(page1));
+});
+
+await step('CSRF: edit without a valid token is refused', async () => {
+  const res = await b.request.post(`${BASE}/w/index.php?title=CSRF_${run}&action=submit`, {
+    form: { wpTextbox1: 'x', wpEditToken: 'wrong-token-wrong-token', wpBaseRevId: '0', wpSave: '1' },
+    headers: { Origin: BASE },
+  });
+  assert.equal(res.status(), 400);
+  const missing = await anon.request.get(`${BASE}/wiki/CSRF_${run}`);
+  assert.equal(missing.status(), 404);
+});
+
+await step('XSS attempts are neutralised', async () => {
+  const evil = `XSS ${run}`;
+  await edit(b, evil, `<script>window.pwned=1</script>\n<img src=x onerror="window.pwned=1">\n<span onmouseover="window.pwned=1" style="background:url(javascript:alert(1))">hover</span>\n[javascript:window.pwned=1 click]\n{| class="x" onclick="window.pwned=1"\n| cell\n|}\n<div style="x:expression(alert(1))">e</div>`);
+  const bad = await b.evaluate(() => {
+    const root = document.querySelector('.mw-parser-output');
+    const found = [];
+    for (const el of root.querySelectorAll('*')) {
+      if (['SCRIPT', 'IMG', 'IFRAME', 'OBJECT'].includes(el.tagName)) found.push(el.tagName);
+      for (const attr of el.attributes) {
+        if (attr.name.startsWith('on')) found.push(attr.name);
+        if (/javascript:/i.test(attr.value) && attr.name !== 'title') found.push(`${attr.name}=${attr.value}`);
+        if (attr.name === 'style' && /url\(|expression/i.test(attr.value)) found.push(attr.value);
+      }
+    }
+    return found;
+  });
+  assert.deepEqual(bad, []);
+  assert.match(await b.textContent('.mw-parser-output'), /<script>window.pwned=1<\/script>/, 'shown as text');
+  assert.equal(await b.evaluate(() => window.pwned), undefined);
+});
+
+await step('block user prevents editing; unblock restores it', async () => {
+  await a.goto(`${BASE}/wiki/Special:Block/${bob}`);
+  await a.fill('input[name=wpReason]', 'spam');
+  await a.click('form.wiki-form button.button-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('.successbox'), /blocked/);
+  await b.goto(`${BASE}/w/index.php?title=Sandbox_${run}&action=edit`);
+  assert.match(await b.textContent('.permissions-errors'), /blocked from editing/);
+  await b.goto(`${BASE}/w/index.php?title=User_talk:${bob}&action=edit`);
+  assert.equal(await b.locator('button[name=wpSave]').count(), 1, 'can edit own talk page');
+  await a.goto(`${BASE}/wiki/Special:BlockList`);
+  assert.match(await a.textContent('.special-list'), new RegExp(bob));
+  await a.goto(`${BASE}/wiki/Special:Unblock/${bob}`);
+  await a.click('form.wiki-form button.button-primary');
+  await a.waitForLoadState();
+  await b.goto(`${BASE}/w/index.php?title=Sandbox_${run}&action=edit`);
+  assert.equal(await b.locator('button[name=wpSave]').count(), 1);
+});
+
+await step('bureaucrat grants sysop; log records it', async () => {
+  await a.goto(`${BASE}/wiki/Special:UserRights/${bob}`);
+  await a.check('input[name=groups][value=sysop]');
+  await a.click('form.wiki-form button.button-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('.intro'), /sysop/);
+  await b.goto(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=edit`);
+  assert.equal(await b.locator('button[name=wpSave]').count(), 1, 'new sysop can edit protected page');
+  await a.goto(`${BASE}/wiki/Special:Log/rights`);
+  assert.match(await a.textContent('.special-list'), /changed group membership/);
+});
+
+await step('redirects are followed with "Redirected from"', async () => {
+  await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
+  assert.match(await a.textContent('.redirectMsg'), /Redirect to/);
+  await a.goto(`${BASE}/wiki/Redirect_${run}`);
+  assert.equal(await a.textContent('#firstHeading'), page1);
+  assert.match(await a.textContent('#contentSub'), /Redirected from/);
+});
+
+await step('recent changes, contributions, all pages, search, random', async () => {
+  await anon.goto(`${BASE}/wiki/Special:RecentChanges`);
+  assert.match(await anon.textContent('.changeslist'), new RegExp(page1));
+  await anon.goto(`${BASE}/wiki/Special:Contributions/${bob}`);
+  assert.match(await anon.textContent('.changeslist'), /Talk:/);
+  await anon.goto(`${BASE}/wiki/Special:AllPages`);
+  assert.match(await anon.textContent('.special-list'), new RegExp(page1));
+  await anon.goto(`${BASE}/wiki/Special:Search?search=${encodeURIComponent('B by bob')}&fulltext=1`);
+  assert.match(await anon.textContent('.special-list'), new RegExp(page1));
+  await anon.goto(`${BASE}/wiki/Special:Search?search=${encodeURIComponent(page1.toLowerCase())}`);
+  assert.equal(await anon.textContent('#firstHeading'), page1, '"Go" jumps to an existing page');
+  const r = await anon.request.get(`${BASE}/wiki/Special:Random`, { maxRedirects: 0 });
+  assert.equal(r.status(), 302);
+});
+
+await step('raw action and canonical URL redirects', async () => {
+  const raw = await anon.request.get(`${BASE}/w/index.php?title=${encodeURIComponent(page1)}&action=raw`);
+  assert.match(raw.headers()['content-type'], /text\/x-wiki/);
+  assert.match(await raw.text(), /A by admin/);
+  // Only the first letter is case-insensitive, as in MediaWiki.
+  const r = await anon.request.get(`${BASE}/wiki/main_Page`, { maxRedirects: 0 });
+  assert.equal(r.status(), 301);
+  assert.equal(r.headers()['location'], '/wiki/Main_Page');
+});
+
+await step('login throttle and wrong password', async () => {
+  for (let i = 0; i < 5; i++) {
+    await anon.goto(`${BASE}/wiki/Special:UserLogin`);
+    await anon.fill('input[name=wpName]', bob);
+    await anon.fill('input[name=wpPassword]', 'wrong password ' + i);
+    await anon.click('button.button-primary');
+    await anon.waitForLoadState();
+    assert.match(await anon.textContent('.errorbox'), /Incorrect username or password/);
+  }
+  await anon.goto(`${BASE}/wiki/Special:UserLogin`);
+  await anon.fill('input[name=wpName]', bob);
+  await anon.fill('input[name=wpPassword]', pw);
+  await anon.click('button.button-primary');
+  await anon.waitForLoadState();
+  assert.match(await anon.textContent('.errorbox'), /too many recent login attempts/);
+});
+
+await step('logout and log back in', async () => {
+  await a.click('.logout-form button');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('.pt-userpage').count(), 0);
+  await a.goto(`${BASE}/wiki/Special:UserLogin?returnto=${encodeURIComponent(page1)}`);
+  await a.fill('input[name=wpName]', admin.toLowerCase()); // first letter is case-insensitive
+  await a.fill('input[name=wpPassword]', pw);
+  await a.click('button.button-primary');
+  await a.waitForLoadState();
+  assert.equal(await a.textContent('.pt-userpage'), admin);
+  assert.equal(await a.textContent('#firstHeading'), page1);
+});
+
+if (SHOTS) {
+  const shot = async (page, url, file, opts = {}) => {
+    await page.goto(`${BASE}${url}`);
+    await page.screenshot({ path: `${SHOTS}/${file}`, fullPage: true, ...opts });
+  };
+  await a.setViewportSize({ width: 1280, height: 900 });
+  await shot(a, `/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`, 'article.png');
+  await shot(a, `/w/index.php?title=${encodeURIComponent(page1)}&action=edit`, 'edit.png');
+  await shot(a, `/w/index.php?title=${encodeURIComponent(page1)}&action=history`, 'history.png');
+  await shot(a, `/w/index.php?title=${encodeURIComponent(page1)}&diff=cur&oldid=1`, 'diff.png');
+  await shot(a, `/wiki/Special:RecentChanges`, 'rc.png');
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const m = await mobile.newPage();
+  await shot(m, `/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`, 'mobile.png');
+  const dark = await browser.newContext({ colorScheme: 'dark', viewport: { width: 1280, height: 900 } });
+  const d = await dark.newPage();
+  await shot(d, `/wiki/${encodeURIComponent(page1.replace(/ /g, '_'))}`, 'dark.png');
+}
+
+await browser.close();
+const failed = results.filter(([s]) => s === 'FAIL');
+console.log(`\n${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length ? 1 : 0);

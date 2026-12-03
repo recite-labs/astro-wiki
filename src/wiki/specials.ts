@@ -1,0 +1,715 @@
+/**
+ * Special pages.
+ */
+import { clearFailedLogins, createSession, destroyAllSessions, destroySession, hashPassword, isLoginThrottled, recordFailedLogin, verifyPassword } from './auth';
+import { config } from './config';
+import type { Ctx } from './context';
+import {
+  countUsers, getActiveBlock, getActorByName, getAllPages, getLogs, getOrCreateActor, getProtectedPages,
+  getRandomPage, getRecentChanges, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist, searchPages,
+} from './db';
+import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
+import { escapeAttr, escapeHtml } from './html';
+import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
+import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, Title } from './title';
+import { can } from './user';
+import { errorView, type FormSpec, type FormView, type ListView, type View } from './views';
+
+type Handler = (ctx: Ctx, sub: string) => Promise<View | Response>;
+
+interface SpecialPage {
+  name: string;
+  heading: string;
+  group: string;
+  handler: Handler;
+  /** Hide from Special:SpecialPages unless the user has this right. */
+  restricted?: (ctx: Ctx) => boolean;
+  /** Reachable even on wikis where '*' cannot read. */
+  public?: boolean;
+}
+
+function formView(_ctx: Ctx, name: string, heading: string, form: FormSpec | null, extra: Partial<FormView> = {}): FormView {
+  return {
+    kind: 'form',
+    heading,
+    title: specialPage(name),
+    action: 'special',
+    errors: [],
+    form,
+    noindex: true,
+    ...extra,
+  };
+}
+
+function returnTo(ctx: Ctx): string {
+  const t = Title.newFromText(ctx.param('returnto') ?? '');
+  return t && !t.isExternal ? t.url() : Title.newFromText(config.mainPage)!.url();
+}
+
+const namespaceOptions = (withAll: boolean): [string, string][] => [
+  ...(withAll ? ([['', 'all']] as [string, string][]) : []),
+  ...Object.entries(NAMESPACE_NAMES)
+    .filter(([id]) => Number(id) >= 0)
+    .map(([id, name]) => [id, name ? name.replace(/_/g, ' ') : '(Main)'] as [string, string]),
+];
+
+// ---- Login / account ------------------------------------------------------------------------
+
+const userLogin: Handler = async (ctx) => {
+  const form = (name = ''): FormSpec => ({
+    method: 'post',
+    action: specialPage('UserLogin').url(ctx.param('returnto') ? { returnto: ctx.param('returnto')! } : undefined),
+    submit: 'Log in',
+    fields: [
+      { type: 'text', name: 'wpName', label: 'Username', value: name, required: true, autocomplete: 'username', autofocus: !name },
+      { type: 'password', name: 'wpPassword', label: 'Password', required: true, autocomplete: 'current-password', autofocus: !!name },
+    ],
+  });
+  const create = specialPage('CreateAccount');
+  const after = can(ctx.user, 'createaccount')
+    ? `<p class="mw-createacct-benefits">Don't have an account? ${link(create, 'Join ' + config.siteName)}</p>`
+    : undefined;
+  if (!ctx.user.isAnon && !ctx.isPost) {
+    return formView(ctx, 'UserLogin', 'Log in', null, { intro: `<p>You are already logged in as <b>${escapeHtml(ctx.user.name)}</b>.</p>` });
+  }
+  if (!ctx.isPost) return formView(ctx, 'UserLogin', 'Log in', form(), { after });
+
+  const rawName = ctx.param('wpName') ?? '';
+  const view = formView(ctx, 'UserLogin', 'Log in', form(rawName), { after, status: 400 });
+  if (!ctx.tokenOk()) {
+    view.errors.push('There seems to be a problem with your login session; this action has been canceled as a precaution against session hijacking. Please resubmit the form.');
+    return view;
+  }
+  const name = normalizeUserName(rawName);
+  const password = ctx.param('wpPassword') ?? '';
+  if (!name) {
+    view.errors.push('Incorrect username or password entered. Please try again.');
+    return view;
+  }
+  if (await isLoginThrottled(ctx.db, name)) {
+    view.errors.push('You have made too many recent login attempts. Please wait a few minutes before trying again.');
+    view.status = 429;
+    return view;
+  }
+  const user = await getUserByName(ctx.db, name);
+  // Hash even for unknown users so response time doesn't reveal which names exist.
+  const ok = user ? await verifyPassword(password, user.user_password) : (await hashPassword(password), false);
+  if (!user || !ok) {
+    await recordFailedLogin(ctx.db, name);
+    view.errors.push('Incorrect username or password entered. Please try again.');
+    return view;
+  }
+  await clearFailedLogins(ctx.db, name);
+  await createSession(ctx.db, ctx.astro.cookies, user.user_id, ctx.secure);
+  return ctx.redirect(returnTo(ctx), 303);
+};
+
+const createAccount: Handler = async (ctx) => {
+  const blocked = await getActiveBlock(ctx.db, null, ctx.user.ip);
+  if (!can(ctx.user, 'createaccount') || (blocked && blocked.bl_create_account)) {
+    return errorView('Permission error', 'You are not allowed to create an account.', 403, specialPage('CreateAccount'));
+  }
+  const form = (name = '', email = ''): FormSpec => ({
+    method: 'post',
+    action: specialPage('CreateAccount').url(ctx.param('returnto') ? { returnto: ctx.param('returnto')! } : undefined),
+    submit: 'Create your account',
+    fields: [
+      { type: 'text', name: 'wpName', label: 'Username', value: name, required: true, autocomplete: 'username', autofocus: true },
+      { type: 'password', name: 'wpPassword', label: 'Password', required: true, autocomplete: 'new-password', help: `At least ${config.minPasswordLength} characters.` },
+      { type: 'password', name: 'retype', label: 'Confirm password', required: true, autocomplete: 'new-password' },
+      { type: 'email', name: 'email', label: 'Email address (optional)', value: email, autocomplete: 'email' },
+    ],
+  });
+  const intro = `<p>Already have an account? ${link(specialPage('UserLogin'), 'Log in')}</p>`;
+  if (!ctx.isPost) return formView(ctx, 'CreateAccount', 'Create account', form(), { intro });
+
+  const rawName = ctx.param('wpName') ?? '';
+  const email = (ctx.param('email') ?? '').trim();
+  const view = formView(ctx, 'CreateAccount', 'Create account', form(rawName, email), { intro, status: 400 });
+  if (!ctx.tokenOk()) {
+    view.errors.push('Session data was lost. Please resubmit the form.');
+    return view;
+  }
+  const name = normalizeUserName(rawName);
+  const password = ctx.param('wpPassword') ?? '';
+  if (!name) view.errors.push('That username is not valid. Usernames cannot contain #, <, >, [, ], |, {, }, :, @ or /, and cannot be an IP address.');
+  else if ((await getUserByName(ctx.db, name)) || (await getActorByName(ctx.db, name))) view.errors.push('Username entered already in use. Please choose a different name.');
+  if (password.length < config.minPasswordLength) view.errors.push(`Passwords must be at least ${config.minPasswordLength} characters.`);
+  if (password !== (ctx.param('retype') ?? '')) view.errors.push('The passwords you entered do not match.');
+  if (name && password.toLowerCase() === name.toLowerCase()) view.errors.push('Your password must be different from your username.');
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) view.errors.push('The email address is not valid.');
+  if (view.errors.length || !name) return view;
+
+  const now = nowIso();
+  const isFirst = (await countUsers(ctx.db)) === 0;
+  const hash = await hashPassword(password);
+  const row = await ctx.db
+    .prepare(
+      `INSERT INTO user (user_name, user_password, user_email, user_registration, user_editcount, user_touched)
+       VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (user_name) DO NOTHING RETURNING user_id`,
+    )
+    .bind(name, hash, email || null, now, now)
+    .first<{ user_id: number }>();
+  if (!row) {
+    view.errors.push('Username entered already in use. Please choose a different name.');
+    return view;
+  }
+  const actorId = await getOrCreateActor(ctx.db, row.user_id, name);
+  const statements = [
+    logStatement(ctx.db, { type: 'newusers', action: 'create', actorId, title: userPage(name), comment: '' }),
+  ];
+  if (isFirst) {
+    for (const g of config.bootstrapGroups) {
+      statements.push(ctx.db.prepare('INSERT OR IGNORE INTO user_groups (ug_user, ug_group) VALUES (?, ?)').bind(row.user_id, g));
+    }
+    statements.push(
+      logStatement(ctx.db, {
+        type: 'rights', action: 'autopromote', actorId, title: userPage(name),
+        comment: 'First account on this wiki', params: { old: [], new: config.bootstrapGroups },
+      }),
+    );
+  }
+  await ctx.db.batch(statements);
+  await createSession(ctx.db, ctx.astro.cookies, row.user_id, ctx.secure);
+  return ctx.redirect(ctx.param('returnto') ? returnTo(ctx) : userPage(name).url(), 303);
+};
+
+const userLogout: Handler = async (ctx) => {
+  if (ctx.user.isAnon) {
+    return formView(ctx, 'UserLogout', 'Log out', null, { intro: '<p>You are not logged in.</p>' });
+  }
+  if (ctx.isPost && ctx.tokenOk()) {
+    await destroySession(ctx.db, ctx.astro.cookies);
+    return ctx.redirect(returnTo(ctx), 303);
+  }
+  return formView(ctx, 'UserLogout', 'Log out', {
+    method: 'post',
+    action: specialPage('UserLogout').url(ctx.param('returnto') ? { returnto: ctx.param('returnto')! } : undefined),
+    submit: 'Log out',
+    fields: [],
+  }, { intro: '<p>Do you want to log out?</p>' });
+};
+
+const changePassword: Handler = async (ctx) => {
+  if (ctx.user.isAnon) return ctx.redirect(specialPage('UserLogin').url({ returnto: 'Special:ChangePassword' }));
+  const form: FormSpec = {
+    method: 'post',
+    action: specialPage('ChangePassword').url(),
+    submit: 'Change password',
+    fields: [
+      { type: 'password', name: 'oldpassword', label: 'Current password', required: true, autocomplete: 'current-password' },
+      { type: 'password', name: 'password', label: 'New password', required: true, autocomplete: 'new-password' },
+      { type: 'password', name: 'retype', label: 'Confirm new password', required: true, autocomplete: 'new-password' },
+    ],
+  };
+  const view = formView(ctx, 'ChangePassword', 'Change password', form);
+  if (!ctx.isPost) return view;
+  if (!ctx.tokenOk()) {
+    view.errors.push('Session data was lost. Please resubmit the form.');
+    return view;
+  }
+  const user = await getUserByName(ctx.db, ctx.user.name);
+  const next = ctx.param('password') ?? '';
+  if (!user || !(await verifyPassword(ctx.param('oldpassword') ?? '', user.user_password))) view.errors.push('The current password is incorrect.');
+  if (next.length < config.minPasswordLength) view.errors.push(`Passwords must be at least ${config.minPasswordLength} characters.`);
+  if (next !== (ctx.param('retype') ?? '')) view.errors.push('The passwords you entered do not match.');
+  if (view.errors.length || !user) return view;
+  await ctx.db.prepare('UPDATE user SET user_password = ?, user_touched = ? WHERE user_id = ?').bind(await hashPassword(next), nowIso(), user.user_id).run();
+  // Log out everywhere else, then start a fresh session here.
+  await destroyAllSessions(ctx.db, user.user_id);
+  await createSession(ctx.db, ctx.astro.cookies, user.user_id, ctx.secure);
+  return formView(ctx, 'ChangePassword', 'Change password', null, { success: 'Your password has been changed. Other sessions have been logged out.' });
+};
+
+// ---- Lists ----------------------------------------------------------------------------------
+
+function changeListOptions(ctx: Ctx) {
+  const days = [1, 3, 7, 14, 30, 90].includes(Number(ctx.param('days'))) ? Number(ctx.param('days')) : 30;
+  const limit = Math.min(Math.max(Number(ctx.param('limit')) || 50, 1), 500);
+  const ns = ctx.param('namespace');
+  return { days, limit, hideMinor: ctx.param('hideminor') === '1', namespace: ns !== null && ns !== '' && !isNaN(Number(ns)) ? Number(ns) : null };
+}
+
+const recentChanges: Handler = async (ctx) => {
+  const options = changeListOptions(ctx);
+  const before = Number(ctx.param('offset')) || undefined;
+  const rows = await getRecentChanges(ctx.db, { ...options, limit: options.limit + 1, before });
+  return {
+    kind: 'changes',
+    mode: 'recent',
+    heading: 'Recent changes',
+    title: specialPage('RecentChanges'),
+    action: 'special',
+    rows: rows.slice(0, options.limit),
+    options,
+    nextOffset: rows.length > options.limit ? rows[options.limit - 1].rev_id : null,
+    noindex: true,
+  };
+};
+
+const contributions: Handler = async (ctx, sub) => {
+  const target = (sub || ctx.param('target') || '').trim();
+  const title = specialPage('Contributions', target || undefined);
+  const options = { ...changeListOptions(ctx), target };
+  if (!target) {
+    return formView(ctx, 'Contributions', 'User contributions', {
+      method: 'get', action: specialPage('Contributions').url(), submit: 'Search', inline: true,
+      fields: [{ type: 'text', name: 'target', label: 'IP address or username' }],
+    });
+  }
+  const isAnon = isIPAddress(target);
+  const name = isAnon ? target : normalizeUserName(target);
+  if (!name) return errorView('Invalid username', `"${escapeHtml(target)}" is not a valid username.`, 400, title);
+  const actor = await getActorByName(ctx.db, name);
+  const before = Number(ctx.param('offset')) || undefined;
+  const rows = actor ? await getRecentChanges(ctx.db, { ...options, limit: options.limit + 1, actorId: actor.actor_id, before }) : [];
+  const user = isAnon ? null : await getUserByName(ctx.db, name);
+  const block = await getActiveBlock(ctx.db, user?.user_id ?? null, isAnon ? name : null);
+  return {
+    kind: 'changes',
+    mode: 'contribs',
+    heading: `User contributions for ${name}`,
+    title: specialPage('Contributions', name),
+    action: 'special',
+    rows: rows.slice(0, options.limit),
+    options: { ...options, target: name },
+    targetIsAnon: isAnon,
+    targetExists: isAnon || !!user,
+    nextOffset: rows.length > options.limit ? rows[options.limit - 1].rev_id : null,
+    block,
+    noindex: true,
+  };
+};
+
+const allPages: Handler = async (ctx, sub) => {
+  const ns = Number(ctx.param('namespace') ?? 0) || 0;
+  const from = (ctx.param('from') ?? sub ?? '').replace(/ /g, '_');
+  const hideRedirects = ctx.param('hideredirects') === '1';
+  const limit = 200;
+  const rows = await getAllPages(ctx.db, ns, from ? Title.newFromText(from, ns)?.dbKey ?? from : '', limit, hideRedirects);
+  const items = rows.slice(0, limit).map((r) => {
+    const t = Title.make(r.page_namespace, r.page_title);
+    const a = `<a href="${escapeAttr(t.url(r.page_is_redirect ? { redirect: 'no' } : undefined))}"${r.page_is_redirect ? ' class="mw-redirect"' : ''}>${escapeHtml(t.prefixedText)}</a>`;
+    return r.page_is_redirect ? `<i>${a}</i>` : a;
+  });
+  const next = rows.length > limit ? Title.make(ns, rows[limit].page_title) : null;
+  const view: ListView = {
+    kind: 'list',
+    heading: 'All pages',
+    title: specialPage('AllPages'),
+    action: 'special',
+    items,
+    columns: true,
+    empty: 'No pages found.',
+    form: {
+      method: 'get', action: specialPage('AllPages').url(), submit: 'Go', inline: true,
+      fields: [
+        { type: 'text', name: 'from', label: 'Display pages starting at', value: from.replace(/_/g, ' ') },
+        { type: 'select', name: 'namespace', label: 'Namespace', value: String(ns), options: namespaceOptions(false) },
+        { type: 'checkbox', name: 'hideredirects', label: 'Hide redirects', checked: hideRedirects, value: '1' },
+      ],
+    },
+    next: next ? { href: specialPage('AllPages').url({ from: next.text, namespace: ns, ...(hideRedirects ? { hideredirects: 1 } : {}) }), label: `Next page (${next.prefixedText})` } : null,
+  };
+  return view;
+};
+
+const randomPage: Handler = async (ctx) => {
+  const page = await getRandomPage(ctx.db);
+  const t = page ? Title.make(page.page_namespace, page.page_title) : Title.newFromText(config.mainPage)!;
+  return ctx.redirect(t.url());
+};
+
+const search: Handler = async (ctx) => {
+  const q = (ctx.param('search') ?? '').trim();
+  const fulltext = ctx.param('fulltext') !== null;
+  if (q && !fulltext) {
+    const t = Title.newFromText(q);
+    if (t && (t.isSpecial || (await pagesExist(ctx.db, [t])).has(t.key))) return ctx.redirect(t.url());
+  }
+  const form: FormSpec = {
+    method: 'get', action: specialPage('Search').url(), submit: 'Search', inline: true,
+    fields: [
+      { type: 'text', name: 'search', label: 'Search', value: q, autofocus: true },
+      { type: 'hidden', name: 'fulltext', value: '1' },
+    ],
+  };
+  if (!q) return { kind: 'list', heading: 'Search', title: specialPage('Search'), action: 'special', items: [], form, empty: '' };
+
+  const { titles, text } = await searchPages(ctx.db, q, 50);
+  const exact = Title.newFromText(q);
+  let intro = '';
+  if (exact && exact.canExist) {
+    const exists = (await pagesExist(ctx.db, [exact])).has(exact.key);
+    intro = exists
+      ? `<p class="mw-search-exists">There is a page named "${link(exact)}" on this wiki.</p>`
+      : `<p class="mw-search-createlink">Create the page "<a href="${escapeAttr(exact.url({ action: 'edit' }))}" class="new">${escapeHtml(exact.prefixedText)}</a>" on this wiki!</p>`;
+  }
+  const seen = new Set<string>();
+  const items: string[] = [];
+  const lower = q.toLowerCase();
+  for (const r of [...titles, ...text]) {
+    const t = Title.make(r.page_namespace, r.page_title);
+    if (seen.has(t.key)) continue;
+    seen.add(t.key);
+    let snippet = '';
+    if ('rev_content' in r) {
+      const content = r.rev_content as string;
+      const i = content.toLowerCase().indexOf(lower);
+      if (i !== -1) {
+        const start = Math.max(0, i - 80);
+        const piece = content.slice(start, i + q.length + 80);
+        const esc = escapeHtml(piece);
+        const re = new RegExp(escapeHtml(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        snippet = `<div class="searchresult">${start > 0 ? '…' : ''}${esc.replace(re, (m) => `<span class="searchmatch">${m}</span>`)}…</div>`;
+      }
+    }
+    items.push(
+      `<div class="mw-search-result-heading">${link(t)}</div>${snippet}<div class="mw-search-result-data">${(r.page_len / 1024).toFixed(1)} KB - ${escapeHtml(formatTime(r.page_touched))}</div>`,
+    );
+  }
+  return { kind: 'list', heading: 'Search results', title: specialPage('Search'), action: 'special', items, form, intro, empty: 'There were no results matching the query.', noindex: true };
+};
+
+const listUsersPage: Handler = async (ctx) => {
+  const from = (ctx.param('username') ?? '').trim();
+  const group = ctx.param('group') || undefined;
+  const limit = 100;
+  const rows = await listUsers(ctx.db, from ? normalizeUserName(from) ?? from : '', limit, group);
+  const items = rows.slice(0, limit).map((r) => {
+    const groups = r.groups ? r.groups.split(',').map((g) => g).join(', ') : '';
+    return `${userToolLinks(r.user_name, false)}${groups ? ` (${escapeHtml(groups)})` : ''} [${r.user_editcount} edit${r.user_editcount === 1 ? '' : 's'}] <span class="mw-usercreated">Created on ${escapeHtml(formatDate(r.user_registration))}</span>`;
+  });
+  const groupOptions: [string, string][] = [['', '(all)'], ...Object.keys(config.groupPermissions).filter((g) => !['*', 'user', 'autoconfirmed'].includes(g)).map((g) => [g, g] as [string, string])];
+  return {
+    kind: 'list',
+    heading: 'Users list',
+    title: specialPage('ListUsers'),
+    action: 'special',
+    items,
+    empty: 'No users found.',
+    form: {
+      method: 'get', action: specialPage('ListUsers').url(), submit: 'Show', inline: true,
+      fields: [
+        { type: 'text', name: 'username', label: 'Display users starting at', value: from },
+        { type: 'select', name: 'group', label: 'Group', value: group ?? '', options: groupOptions },
+      ],
+    },
+    next: rows.length > limit ? { href: specialPage('ListUsers').url({ username: rows[limit].user_name, ...(group ? { group } : {}) }), label: 'Next page' } : null,
+  };
+};
+
+const userRights: Handler = async (ctx, sub) => {
+  const target = (sub || ctx.param('user') || '').trim();
+  const canChange = can(ctx.user, 'userrights');
+  const heading = canChange ? 'User rights management' : 'User group membership';
+  const lookup: FormSpec = {
+    method: 'get', action: specialPage('UserRights').url(), submit: 'Load user groups', inline: true,
+    fields: [{ type: 'text', name: 'user', label: 'Username', value: target }],
+  };
+  if (!target) return formView(ctx, 'UserRights', heading, lookup);
+  const name = normalizeUserName(target);
+  const user = name ? await getUserByName(ctx.db, name) : null;
+  if (!user) return formView(ctx, 'UserRights', heading, lookup, { errors: [`User "${target}" does not exist.`], status: 404 });
+
+  const current = await getUserGroups(ctx.db, user.user_id);
+  const view = formView(ctx, 'UserRights', heading, null);
+  view.title = specialPage('UserRights', user.user_name);
+  const groupList = current.length ? current.join(', ') : '(none)';
+  view.intro = `<p>User: ${userToolLinks(user.user_name, false)}</p><p>Member of: <b>${escapeHtml(groupList)}</b></p>`;
+  view.after = `<h2>Rights log</h2>` + logListHtml(await getLogs(ctx.db, { type: 'rights', title: userPage(user.user_name), limit: 20 }));
+
+  if (canChange) {
+    view.form = {
+      method: 'post',
+      action: specialPage('UserRights', user.user_name).url(),
+      submit: 'Save user groups',
+      legend: `Change user groups of ${user.user_name}`,
+      fields: [
+        { type: 'checkboxes', name: 'groups', label: 'Groups', boxes: config.assignableGroups.map((g) => [g, g, current.includes(g), false]) },
+        { type: 'text', name: 'reason', label: 'Reason' },
+      ],
+    };
+  }
+  if (!ctx.isPost) return view;
+  if (!canChange) return errorView('Permission error', 'You do not have permission to change user groups.', 403, view.title);
+  if (!ctx.tokenOk()) {
+    view.errors.push('Session data was lost. Please resubmit the form.');
+    return view;
+  }
+  const wanted = new Set(ctx.form!.getAll('groups').map(String).filter((g) => config.assignableGroups.includes(g)));
+  const add = config.assignableGroups.filter((g) => wanted.has(g) && !current.includes(g));
+  const remove = config.assignableGroups.filter((g) => !wanted.has(g) && current.includes(g));
+  if (user.user_id === ctx.user.id && remove.includes('bureaucrat')) {
+    view.errors.push('You cannot remove yourself from the bureaucrat group.');
+    return view;
+  }
+  if (add.length || remove.length) {
+    const actorId = await getOrCreateActor(ctx.db, ctx.user.id, ctx.user.name);
+    const statements = [
+      ...add.map((g) => ctx.db.prepare('INSERT OR IGNORE INTO user_groups (ug_user, ug_group) VALUES (?, ?)').bind(user.user_id, g)),
+      ...remove.map((g) => ctx.db.prepare('DELETE FROM user_groups WHERE ug_user = ? AND ug_group = ?').bind(user.user_id, g)),
+      logStatement(ctx.db, {
+        type: 'rights', action: 'rights', actorId, title: userPage(user.user_name), comment: ctx.param('reason') ?? '',
+        params: { old: current, new: [...current.filter((g) => !remove.includes(g)), ...add] },
+      }),
+    ];
+    await ctx.db.batch(statements);
+  }
+  return ctx.redirect(specialPage('UserRights', user.user_name).url(), 303);
+};
+
+// ---- Blocks ---------------------------------------------------------------------------------
+
+const blockPage: Handler = async (ctx, sub) => {
+  if (!can(ctx.user, 'block')) return errorView('Permission error', 'You do not have permission to block users.', 403, specialPage('Block'));
+  const targetRaw = (sub || ctx.param('wpTarget') || '').trim();
+  const form = (target: string): FormSpec => ({
+    method: 'post',
+    action: specialPage('Block').url(),
+    submit: 'Block',
+    fields: [
+      { type: 'text', name: 'wpTarget', label: 'Username or IP address', value: target, required: true },
+      { type: 'select', name: 'wpExpiry', label: 'Expiration', options: EXPIRY_OPTIONS, value: 'infinite' },
+      { type: 'text', name: 'wpReason', label: 'Reason' },
+      { type: 'checkbox', name: 'wpCreateAccount', label: 'Prevent account creation', checked: true, value: '1' },
+    ],
+  });
+  const view = formView(ctx, 'Block', 'Block user', form(targetRaw), {
+    intro: '<p>Use the form below to block editing access from a specific IP address or username.</p>',
+    after: `<p>${link(specialPage('BlockList'), 'View existing blocks')}</p>`,
+  });
+  if (!ctx.isPost) return view;
+  if (!ctx.tokenOk()) {
+    view.errors.push('Session data was lost. Please resubmit the form.');
+    return view;
+  }
+  const isIp = isIPAddress(targetRaw);
+  const name = isIp ? targetRaw : normalizeUserName(targetRaw);
+  const user = name && !isIp ? await getUserByName(ctx.db, name) : null;
+  if (!name || (!isIp && !user)) view.errors.push(`User "${targetRaw}" does not exist.`);
+  if (user && user.user_id === ctx.user.id) view.errors.push('You cannot block yourself.');
+  const expiry = parseExpiry(ctx.param('wpExpiry') ?? 'infinite');
+  if (expiry === undefined) view.errors.push('Invalid expiry time.');
+  if (view.errors.length || !name) return view;
+  if (await getActiveBlock(ctx.db, user?.user_id ?? null, isIp ? name : null)) {
+    view.errors.push(`"${name}" is already blocked.`);
+    return view;
+  }
+  const actorId = await getOrCreateActor(ctx.db, ctx.user.id, ctx.user.name);
+  const reason = (ctx.param('wpReason') ?? '').trim();
+  await ctx.db.batch([
+    ctx.db
+      .prepare('INSERT INTO block (bl_user, bl_address, bl_by_actor, bl_reason, bl_timestamp, bl_expiry, bl_create_account) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(user?.user_id ?? null, isIp ? name : null, actorId, reason, nowIso(), expiry ?? null, ctx.param('wpCreateAccount') === '1' ? 1 : 0),
+    logStatement(ctx.db, { type: 'block', action: 'block', actorId, title: userPage(name), comment: reason, params: { expiry: expiry ?? 'infinite' } }),
+  ]);
+  return formView(ctx, 'Block', 'Block succeeded', null, {
+    success: `${name} has been blocked.`,
+    after: `<p>${link(specialPage('BlockList'), 'View existing blocks')}</p>`,
+  });
+};
+
+const unblockPage: Handler = async (ctx, sub) => {
+  if (!can(ctx.user, 'block')) return errorView('Permission error', 'You do not have permission to unblock users.', 403, specialPage('Unblock'));
+  const target = (sub || ctx.param('wpTarget') || '').trim();
+  const view = formView(ctx, 'Unblock', 'Unblock user', {
+    method: 'post', action: specialPage('Unblock').url(), submit: 'Unblock',
+    fields: [
+      { type: 'text', name: 'wpTarget', label: 'Username or IP address', value: target, required: true },
+      { type: 'text', name: 'wpReason', label: 'Reason' },
+    ],
+  });
+  if (!ctx.isPost) return view;
+  if (!ctx.tokenOk()) {
+    view.errors.push('Session data was lost. Please resubmit the form.');
+    return view;
+  }
+  const isIp = isIPAddress(target);
+  const name = isIp ? target : normalizeUserName(target);
+  const user = name && !isIp ? await getUserByName(ctx.db, name) : null;
+  const block = name ? await getActiveBlock(ctx.db, user?.user_id ?? null, isIp ? name : null) : null;
+  if (!block || !name) {
+    view.errors.push(`"${target}" is not blocked.`);
+    return view;
+  }
+  const actorId = await getOrCreateActor(ctx.db, ctx.user.id, ctx.user.name);
+  await ctx.db.batch([
+    ctx.db.prepare('DELETE FROM block WHERE bl_id = ?').bind(block.bl_id),
+    logStatement(ctx.db, { type: 'block', action: 'unblock', actorId, title: userPage(name), comment: (ctx.param('wpReason') ?? '').trim() }),
+  ]);
+  return formView(ctx, 'Unblock', 'Unblocked', null, { success: `${name} has been unblocked.`, after: `<p>${link(specialPage('BlockList'), 'View existing blocks')}</p>` });
+};
+
+const blockList: Handler = async (ctx) => {
+  const blocks = await listBlocks(ctx.db, 200);
+  const items = blocks.map((b) => {
+    const target = b.target_name ?? b.bl_address ?? '?';
+    const unblock = can(ctx.user, 'block') ? ` (${link(specialPage('Unblock', target), 'unblock')})` : '';
+    return `${escapeHtml(formatTime(b.bl_timestamp))}, ${userLinkHtml(b.by_name, false)} blocked ${userToolLinks(target, !b.target_name)} (expires ${escapeHtml(
+      b.bl_expiry ? formatTime(b.bl_expiry) : 'infinite',
+    )}${b.bl_create_account ? ', account creation disabled' : ''}) <span class="comment">(${escapeHtml(b.bl_reason)})</span>${unblock}`;
+  });
+  return { kind: 'list', heading: 'Blocked users', title: specialPage('BlockList'), action: 'special', items, empty: 'There are currently no active blocks.' };
+};
+
+// ---- Logs -----------------------------------------------------------------------------------
+
+const LOG_TYPES: [string, string][] = [
+  ['', 'All public logs'],
+  ['block', 'Block log'],
+  ['newusers', 'User creation log'],
+  ['protect', 'Protection log'],
+  ['rights', 'User rights log'],
+];
+
+const logPage: Handler = async (ctx, sub) => {
+  const type = (sub || ctx.param('type') || '').trim();
+  const performer = (ctx.param('user') ?? '').trim();
+  const pageParam = (ctx.param('page') ?? '').trim();
+  const actor = performer ? await getActorByName(ctx.db, normalizeUserName(performer) ?? performer) : null;
+  const title = pageParam ? Title.newFromText(pageParam) : null;
+  const before = Number(ctx.param('offset')) || undefined;
+  const limit = 50;
+  const rows =
+    performer && !actor
+      ? []
+      : await getLogs(ctx.db, { type: LOG_TYPES.some(([t]) => t === type) ? type || undefined : undefined, performer: actor?.actor_id, title: title ?? undefined, limit: limit + 1, before });
+  const heading = LOG_TYPES.find(([t]) => t === type)?.[1] ?? 'Logs';
+  return {
+    kind: 'list',
+    heading,
+    title: specialPage('Log', type || undefined),
+    action: 'special',
+    items: rows.slice(0, limit).map(logLineHtml),
+    empty: 'No matching items in log.',
+    form: {
+      method: 'get', action: specialPage('Log').url(), submit: 'Show', inline: true,
+      fields: [
+        { type: 'select', name: 'type', label: 'Log', value: type, options: LOG_TYPES },
+        { type: 'text', name: 'user', label: 'Performer', value: performer },
+        { type: 'text', name: 'page', label: 'Target', value: pageParam },
+      ],
+    },
+    next: rows.length > limit ? { href: specialPage('Log').url({ type, user: performer, page: pageParam, offset: rows[limit - 1].log_id }), label: 'Older entries' } : null,
+  };
+};
+
+const protectedPages: Handler = async (ctx) => {
+  const rows = await getProtectedPages(ctx.db, 500);
+  const items = rows.map((r) => {
+    const t = Title.make(r.ns, r.title);
+    const a = r.page_exists ? link(t) : `<a href="${escapeAttr(t.url({ action: 'edit', redlink: 1 }))}" class="new">${escapeHtml(t.prefixedText)}</a>`;
+    return `${a} (${r.page_exists ? 'edit' : 'create'}=${escapeHtml(r.level)}${r.expiry ? ', expires ' + escapeHtml(formatTime(r.expiry)) : ''}) (${link(t, 'change', { action: 'protect' })})`;
+  });
+  return { kind: 'list', heading: 'Protected pages', title: specialPage('ProtectedPages'), action: 'special', items, empty: 'No pages are currently protected.' };
+};
+
+// ---- Info pages -----------------------------------------------------------------------------
+
+const statistics: Handler = async (ctx) => {
+  const [pages, articles, edits, users] = await ctx.db.batch<{ n: number }>([
+    ctx.db.prepare('SELECT count(*) AS n FROM page'),
+    ctx.db.prepare('SELECT count(*) AS n FROM page WHERE page_namespace = 0 AND page_is_redirect = 0'),
+    ctx.db.prepare('SELECT count(*) AS n FROM revision'),
+    ctx.db.prepare('SELECT count(*) AS n FROM user'),
+  ]);
+  const row = (label: string, v: number) => `<tr><td>${label}</td><td class="mw-statistics-numbers">${v.toLocaleString('en-US')}</td></tr>`;
+  const n = (r: D1Result<{ n: number }>) => r.results[0]?.n ?? 0;
+  return {
+    kind: 'message', heading: 'Statistics', title: specialPage('Statistics'), action: 'special',
+    html: `<table class="wikitable mw-statistics-table"><tr><th colspan="2">Page statistics</th></tr>${row('Content pages', n(articles))}${row('Pages', n(pages))}<tr><th colspan="2">Edit statistics</th></tr>${row('Page edits', n(edits))}<tr><th colspan="2">User statistics</th></tr>${row(`${link(specialPage('ListUsers'), 'Registered users')}`, n(users))}</table>`,
+  };
+};
+
+const version: Handler = async () => ({
+  kind: 'message', heading: 'Version', title: specialPage('Version'), action: 'special',
+  html: `<p>This wiki runs <b>AstroWiki</b>, a MediaWiki-style wiki engine built on <a class="external" href="https://astro.build">Astro</a>, running on Cloudflare Workers with D1. It is not affiliated with MediaWiki or the Wikimedia Foundation.</p>
+<table class="wikitable"><tr><th>Component</th><th>Notes</th></tr>
+<tr><td>Wikitext parser</td><td>Port of MediaWiki's legacy parser: formatting, links, lists, tables, headings, TOC, nowiki/pre, signatures. No templates, parser functions, references or images yet.</td></tr>
+<tr><td>Storage</td><td>Cloudflare D1 (SQLite)</td></tr></table>`,
+});
+
+const specialPagesList: Handler = async (ctx) => {
+  const groups = new Map<string, string[]>();
+  for (const sp of SPECIAL_PAGES) {
+    if (sp.restricted && !sp.restricted(ctx)) continue;
+    const list = groups.get(sp.group) ?? [];
+    list.push(`<li>${link(specialPage(sp.name), sp.heading)}</li>`);
+    groups.set(sp.group, list);
+  }
+  let html = '';
+  for (const [g, items] of groups) html += `<h2>${escapeHtml(g)}</h2><ul class="mw-specialpages-list">${items.join('')}</ul>`;
+  return { kind: 'message', heading: 'Special pages', title: specialPage('SpecialPages'), action: 'special', html };
+};
+
+const myPage = (target: 'page' | 'talk' | 'contribs'): Handler => async (ctx) => {
+  if (ctx.user.isAnon && target !== 'contribs') return ctx.redirect(specialPage('UserLogin').url());
+  const t = target === 'page' ? userPage(ctx.user.name) : target === 'talk' ? userTalkPage(ctx.user.name) : specialPage('Contributions', ctx.user.name);
+  return ctx.redirect(t.url());
+};
+
+export const SPECIAL_PAGES: SpecialPage[] = [
+  { name: 'UserLogin', heading: 'Log in', group: 'Login / create account', handler: userLogin, public: true },
+  { name: 'CreateAccount', heading: 'Create account', group: 'Login / create account', handler: createAccount, public: true },
+  { name: 'UserLogout', heading: 'Log out', group: 'Login / create account', handler: userLogout, public: true, restricted: (c) => !c.user.isAnon },
+  { name: 'ChangePassword', heading: 'Change password', group: 'Login / create account', handler: changePassword, restricted: (c) => !c.user.isAnon },
+  { name: 'RecentChanges', heading: 'Recent changes', group: 'Recent changes and logs', handler: recentChanges },
+  { name: 'Log', heading: 'Logs', group: 'Recent changes and logs', handler: logPage },
+  { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
+  { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },
+  { name: 'Random', heading: 'Random page', group: 'Lists of pages', handler: randomPage },
+  { name: 'Search', heading: 'Search', group: 'Lists of pages', handler: search },
+  { name: 'ListUsers', heading: 'User list', group: 'Users and rights', handler: listUsersPage },
+  { name: 'Contributions', heading: 'User contributions', group: 'Users and rights', handler: contributions },
+  { name: 'UserRights', heading: 'User group management', group: 'Users and rights', handler: userRights },
+  { name: 'BlockList', heading: 'Blocked users', group: 'Users and rights', handler: blockList },
+  { name: 'Block', heading: 'Block user', group: 'Users and rights', handler: blockPage, restricted: (c) => can(c.user, 'block') },
+  { name: 'Unblock', heading: 'Unblock user', group: 'Users and rights', handler: unblockPage, restricted: (c) => can(c.user, 'block') },
+  { name: 'Statistics', heading: 'Statistics', group: 'Wiki data and tools', handler: statistics },
+  { name: 'Version', heading: 'Version', group: 'Wiki data and tools', handler: version },
+  { name: 'SpecialPages', heading: 'Special pages', group: 'Wiki data and tools', handler: specialPagesList },
+  { name: 'MyPage', heading: 'My user page', group: 'Redirecting special pages', handler: myPage('page') },
+  { name: 'MyTalk', heading: 'My talk page', group: 'Redirecting special pages', handler: myPage('talk') },
+  { name: 'MyContributions', heading: 'My contributions', group: 'Redirecting special pages', handler: myPage('contribs') },
+];
+
+const ALIASES: Record<string, string> = {
+  login: 'UserLogin',
+  logout: 'UserLogout',
+  signup: 'CreateAccount',
+  contribs: 'Contributions',
+  ipblocklist: 'BlockList',
+  listusers: 'ListUsers',
+  randompage: 'Random',
+};
+
+export function findSpecialPage(name: string): SpecialPage | undefined {
+  const lower = name.toLowerCase();
+  const target = ALIASES[lower]?.toLowerCase() ?? lower;
+  return SPECIAL_PAGES.find((sp) => sp.name.toLowerCase() === target);
+}
+
+export async function runSpecialPage(ctx: Ctx, title: Title): Promise<View | Response> {
+  const [name, ...rest] = title.dbKey.split('/');
+  const sp = findSpecialPage(name);
+  if (!sp) {
+    return errorView('No such special page', `You have requested an invalid special page. A list of valid special pages can be found at ${link(specialPage('SpecialPages'), 'Special pages')}.`, 404, title);
+  }
+  // Canonicalise the URL (Special:recentchanges → Special:RecentChanges).
+  if (sp.name !== name && !ctx.isPost) {
+    const canonical = specialPage(sp.name, rest.length ? rest.join('/') : undefined);
+    const q = new URLSearchParams(ctx.url.searchParams);
+    q.delete('title');
+    const qs = q.toString();
+    return ctx.redirect(canonical.url() + (qs ? '?' + qs : ''), 301);
+  }
+  const sub = rest.join('/').replace(/_/g, ' ');
+  const result = await sp.handler(ctx, sub);
+  if (!(result instanceof Response) && !result.heading) result.heading = sp.heading;
+  return result;
+}
+
+export function isPublicSpecial(title: Title): boolean {
+  return !!findSpecialPage(title.dbKey.split('/')[0])?.public;
+}

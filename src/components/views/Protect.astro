@@ -1,0 +1,47 @@
+---
+import type { ProtectView } from '../../wiki/views';
+import type { Ctx } from '../../wiki/context';
+import { can, PROTECTION_LEVELS } from '../../wiki/user';
+import { EXPIRY_OPTIONS, formatTime } from '../../wiki/time';
+interface Props { view: ProtectView; ctx: Ctx }
+const { view, ctx } = Astro.props;
+const t = view.title!;
+const canProtect = can(ctx.user, 'protect');
+const levelLabel = PROTECTION_LEVELS.find(([l]) => l === view.currentLevel)?.[1] ?? view.currentLevel;
+---
+{view.notices.map((n) => <div class="errorbox">{n}</div>)}
+<p>
+  {view.currentLevel ? (
+    <>Current protection: <b>{levelLabel}</b> ({view.currentExpiry ? `expires ${formatTime(view.currentExpiry)}` : 'indefinite'}).</>
+  ) : (
+    <>This page is not currently protected.</>
+  )}
+</p>
+{view.pageExists === false && <p>This page does not exist. Protecting it will stop it from being created.</p>}
+{canProtect && (
+  <form method="post" action={t.url({ action: 'protect' })} class="wiki-form">
+    <input type="hidden" name="wpEditToken" value={ctx.csrfToken} />
+    <fieldset>
+      <legend>{view.pageExists === false ? 'Create' : 'Edit'} protection</legend>
+      {PROTECTION_LEVELS.map(([value, label]) => (
+        <div class="field-checkbox">
+          <input type="radio" id={`lvl-${value || 'all'}`} name="mwProtect-level-edit" value={value} checked={value === view.currentLevel} />
+          <label for={`lvl-${value || 'all'}`}>{label}</label>
+        </div>
+      ))}
+      <div class="field">
+        <label for="mwProtect-expiry">Expires</label>
+        <select id="mwProtect-expiry" name="mwProtect-expiry">
+          {EXPIRY_OPTIONS.map(([v, l]) => <option value={v}>{l}</option>)}
+        </select>
+      </div>
+      <div class="field">
+        <label for="mwProtect-reason">Reason</label>
+        <input id="mwProtect-reason" name="mwProtect-reason" maxlength="255" />
+      </div>
+      <div class="field field-submit"><button type="submit" class="button-primary">Confirm</button></div>
+    </fieldset>
+  </form>
+)}
+<h2>Protection log</h2>
+<div set:html={view.logHtml} />
