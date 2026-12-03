@@ -228,10 +228,11 @@ npm run deploy                            # applies migrations, then deploys
 Create your account as soon as the deploy finishes: whoever signs up first becomes the
 administrator.
 
-> PBKDF2 runs at 100,000 iterations by default, the maximum Workers allows. On the Workers Free
-> plan's CPU limit this can make login and sign-up fail. Lower `passwordIterations` in
-> `src/wiki/config.ts` if that happens. Existing hashes keep working because the iteration count is
-> stored with each hash.
+> Passwords are hashed with PBKDF2 at 50,000 iterations by default, about 7 ms of CPU, so sign-up
+> and login fit the Workers Free plan's 10 ms limit. On a paid plan you can raise
+> `passwordIterations` in `src/wiki/config.ts` (100,000 is the most Workers allows). Each hash
+> stores its own iteration count, and passwords are re-hashed with the current count at the next
+> login, so changing it never locks anyone out.
 
 ## Configuration
 

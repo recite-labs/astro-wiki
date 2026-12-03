@@ -30,6 +30,12 @@ export async function hashPassword(password: string): Promise<string> {
   return `pbkdf2-sha256$${iterations}$${b64(salt)}$${b64(hash)}`;
 }
 
+/** Was this hash made with other settings than the current ones (so it should be redone at login)? */
+export function passwordNeedsRehash(stored: string): boolean {
+  const [scheme, iter] = stored.split('$');
+  return scheme !== 'pbkdf2-sha256' || Number(iter) !== config.passwordIterations;
+}
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [scheme, iter, salt, hash] = stored.split('$');
   if (scheme !== 'pbkdf2-sha256' || !iter || !salt || !hash) return false;

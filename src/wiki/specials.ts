@@ -1,7 +1,7 @@
 /**
  * Special pages.
  */
-import { clearFailedLogins, createSession, destroyAllSessions, destroySession, hashPassword, isLoginThrottled, recordFailedLogin, verifyPassword } from './auth';
+import { clearFailedLogins, createSession, destroyAllSessions, destroySession, hashPassword, isLoginThrottled, passwordNeedsRehash, recordFailedLogin, verifyPassword } from './auth';
 import { config } from './config';
 import type { Ctx } from './context';
 import {
@@ -117,6 +117,13 @@ export async function tryLogin(ctx: Ctx, rawName: string, password: string): Pro
     return failed;
   }
   await clearFailedLogins(ctx.db, name);
+  // passwordIterations changed since this hash was made: store a new one (MediaWiki does the same).
+  if (passwordNeedsRehash(user.user_password)) {
+    await ctx.db
+      .prepare('UPDATE user SET user_password = ? WHERE user_id = ? AND user_password = ?')
+      .bind(await hashPassword(password), user.user_id, user.user_password)
+      .run();
+  }
   await createSession(ctx.db, ctx.astro.cookies, user.user_id, ctx.secure);
   return { ok: true, user };
 }

@@ -83,11 +83,12 @@ export const config = {
   } as Record<string, string>,
 
   /**
-   * PBKDF2 iterations for password hashing. 100,000 is the maximum Cloudflare Workers' WebCrypto
-   * allows. Lower it if logins exceed your plan's CPU limit; existing hashes keep working because
-   * the iteration count is stored with each hash.
+   * PBKDF2 iterations for password hashing. 50,000 costs about 7 ms of CPU, which fits the Workers
+   * Free plan's 10 ms limit; 100,000 (the maximum Workers' WebCrypto allows) costs about 13 ms. On a
+   * paid plan you can raise it. Each hash stores its own iteration count, and a password is
+   * re-hashed with the current count the next time its owner logs in.
    */
-  passwordIterations: 100_000,
+  passwordIterations: 50_000,
   minPasswordLength: 8,
   /** Session lifetime in seconds. */
   sessionLifetime: 30 * 24 * 3600,
