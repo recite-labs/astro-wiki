@@ -21,4 +21,8 @@
   // Thumbnails: uncomment to resize images with Cloudflare Images (see the README).
   // Without it, pages show the original files scaled by the browser.
   // ,"images": { "binding": "IMAGES" }
+  // Email (confirmation, password resets, watchlist notices) with Cloudflare Email Service:
+  // uncomment and use an address on a domain with Email Sending enabled (see the README).
+  // ,"vars": { "MAIL_PROVIDER": "cloudflare", "MAIL_FROM": "wiki@mail.example.org" }
+  // ,"send_email": [{ "name": "SEND_EMAIL", "allowed_sender_addresses": ["wiki@mail.example.org"] }]
 }

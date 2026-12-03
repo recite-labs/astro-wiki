@@ -259,7 +259,16 @@ Email is off until you choose a provider with the `MAIL_PROVIDER` variable and s
 the sender address:
 
 - `cloudflare`: [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) through
-  a `send_email` binding named `SEND_EMAIL` in `wrangler.jsonc`.
+  a `send_email` binding named `SEND_EMAIL`. No API key is needed. The sender must be on a domain
+  in your Cloudflare account with Email Sending turned on:
+
+  ```sh
+  npx wrangler email sending enable mail.example.org   # adds the SPF/DKIM records
+  npx wrangler email sending list                      # domains that can send
+  ```
+
+  Then uncomment the `vars` and `send_email` lines at the end of `wrangler.jsonc`, put your
+  address in both, and deploy.
 - `resend`: the Resend API. Store the key with `npx wrangler secret put RESEND_API_KEY`.
 - `outbox`: for development and tests only. Messages are stored in the `mail_outbox` table instead
   of being sent. `.dev.vars.example` turns it on locally.
