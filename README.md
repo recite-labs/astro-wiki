@@ -20,8 +20,22 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   - external and bare links
   - lists, definition lists and indents, `{| tables |}`
   - `<nowiki>`, `<pre>`, leading-space pre, `<syntaxhighlight>`
-  - `#REDIRECT`, magic words (`__NOTOC__`, `{{PAGENAME}}`, …)
+  - `#REDIRECT` and behaviour switches (`__NOTOC__`, …)
   - signatures (`~~~~`) and the pipe trick on save
+- Templates, through a preprocessor modelled on MediaWiki's `Preprocessor_Hash` and `PPFrame`:
+  - transclusion: `{{Foo}}`, `{{Foo|a|name=b}}`, `{{:Main Page}}`, `{{User:X/sig}}`, redirects
+    followed
+  - parameters with defaults: `{{{1}}}`, `{{{name|default}}}`
+  - `<noinclude>`, `<includeonly>` and `<onlyinclude>`
+  - `{{subst:…}}` and `{{safesubst:…}}` on save, one level deep, like MediaWiki
+  - variables: `{{PAGENAME}}`, `{{FULLPAGENAME:…}}`, `{{CURRENTYEAR}}`, `{{SITENAME}}`, `{{!}}`, …
+  - the core ParserFunctions: `#if`, `#ifeq`, `#iferror`, `#ifexpr`, `#ifexist`, `#switch`,
+    `#expr`, `#time`, `#titleparts`, `#tag`
+  - other parser functions: `lc`, `uc`, `lcfirst`, `ucfirst`, `urlencode`, `anchorencode`,
+    `localurl`, `fullurl`, `ns`, `formatnum`, `plural`, `padleft`, `padright`, `msgnw`
+  - limits as in MediaWiki: template loops, depth 40, 2 MB post-expand size, 100 `#ifexist` calls
+  - template headings get no `[edit]` link and don't change section numbers
+  - the edit form lists "Templates used on this page"
 - HTML sanitizer: an allowlist of tags and attributes, CSS checks and tag balancing, following
   MediaWiki's `Sanitizer.php`.
 - Editing: preview, "show changes", section editing (`&section=N`) and "Add topic" on talk pages.
@@ -64,9 +78,10 @@ design system:
 
 ### Not implemented yet
 
-Template transclusion and parser functions (`{{Foo}}` renders as a link to the template), `<ref>`
-and references, file uploads and images, categories as page listings, page move and delete,
-watchlists, preferences, email, the MediaWiki API (`api.php`), and caching of parsed output.
+Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, categories as page listings, page move and delete,
+watchlists, preferences, email, the MediaWiki API (`api.php`), and caching of parsed output (pages
+are re-rendered on every view, so template changes show up immediately, but heavily templated pages
+cost more CPU).
 
 ## Run locally
 
@@ -112,7 +127,7 @@ to turn it on.
 ## Tests
 
 ```bash
-npm test                    # parser, sanitizer, sections, titles (Vitest)
+npm test                    # parser, templates, sanitizer, sections, titles (Vitest)
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
 ```
@@ -124,6 +139,7 @@ The end-to-end suite covers:
 - history and old revisions
 - edit conflicts and automatic section merging
 - talk-page topics and signatures
+- templates: parameters, parser functions, `<noinclude>`, `subst:` and missing templates
 - protection, blocks and user rights
 - CSRF and XSS attempts
 - redirects, search and special pages
@@ -132,22 +148,23 @@ The end-to-end suite covers:
 ## Layout
 
 ```
-migrations/            D1 schema (MediaWiki-style tables)
-src/wiki/config.ts     LocalSettings equivalent
-src/wiki/parser.ts     wikitext → HTML
-src/wiki/sanitizer.ts  HTML allowlist, CSS checks, tag balancing
-src/wiki/actions.ts    view, edit/submit, history, diff, raw, protect
-src/wiki/specials.ts   special pages
-src/wiki/dispatch.ts   /wiki/… and /w/index.php routing
-src/wiki/db.ts         D1 queries
-src/wiki/auth.ts       passwords, sessions, CSRF, login throttle
-src/wiki/user.ts       rights and edit permission checks
-src/components/        the skin and view components (src/components/cdx: Codex wrappers)
-src/styles/            codex.css (tokens + component CSS) and skin.css
+migrations/               D1 schema (MediaWiki-style tables)
+src/wiki/config.ts        LocalSettings equivalent
+src/wiki/preprocessor.ts  templates, parameters, parser functions, subst
+src/wiki/parser.ts        wikitext → HTML
+src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
+src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect
+src/wiki/specials.ts      special pages
+src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
+src/wiki/db.ts            D1 queries
+src/wiki/auth.ts          passwords, sessions, CSRF, login throttle
+src/wiki/user.ts          rights and edit permission checks
+src/components/           the skin and view components (src/components/cdx: Codex wrappers)
+src/styles/               codex.css (tokens + component CSS) and skin.css
 ```
 
 ## License
 
 GPL-2.0-or-later, the same license as MediaWiki. Parts of the parser are ports of algorithms
-from MediaWiki's `Parser.php` and `Sanitizer.php`. AstroWiki is not affiliated with MediaWiki or
-the Wikimedia Foundation.
+from MediaWiki's `Parser.php`, `Preprocessor_Hash.php`, `Sanitizer.php` and the ParserFunctions
+extension. AstroWiki is not affiliated with MediaWiki or the Wikimedia Foundation.

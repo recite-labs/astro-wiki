@@ -264,6 +264,38 @@ await step('bureaucrat grants sysop; log records it', async () => {
   assert.match(await a.textContent('.special-list'), /changed group membership/);
 });
 
+await step('templates: parameters, parser functions, noinclude, subst and red links', async () => {
+  const tpl = `Template:Greet ${run}`;
+  const user = `Uses template ${run}`;
+  await edit(a, tpl, 'Hello, {{{1|world}}}!{{#if:{{{2|}}}| Two={{{2}}}|}}<noinclude>\nDocs for the template.</noinclude>\n== Tpl heading ==');
+  assert.match(await a.textContent('.mw-parser-output'), /Docs for the template/);
+  await edit(a, user, `== Own ==\n{{Greet ${run}|Astro|x}}\n\n{{Missing template ${run}}}\n\n{{subst:Greet ${run}|Saved}}`);
+  const body = await a.textContent('.mw-parser-output');
+  assert.match(body, /Hello, Astro!Two=x/); // #if trims its result, like MediaWiki
+  assert.match(body, /Hello, Saved!/);
+  assert.doesNotMatch(body, /Docs for the template/);
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="Template:Missing template ${run}"]`).count(), 1);
+  // Three headings: "Own", the transcluded template's, and the one subst: copied into the page.
+  // Only the page's own two get [edit] links, numbered 1 and 2.
+  assert.equal(await a.locator('.mw-parser-output h2').count(), 3);
+  assert.equal(await a.locator('.mw-editsection').count(), 2);
+  assert.equal(await a.locator('.mw-editsection a[href*="section=2"]').count(), 1);
+  // subst: was expanded when saving.
+  const raw = await (await a.request.get(`${BASE}/w/index.php?title=${encodeURIComponent(user)}&action=raw`)).text();
+  assert.match(raw, /Hello, Saved!/);
+  assert.doesNotMatch(raw, /subst:/);
+  assert.match(raw, new RegExp(`\\{\\{Greet ${run}\\|Astro\\|x\\}\\}`));
+  // The edit form lists the templates used.
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(user)}&action=edit`);
+  const used = await a.textContent('.templatesUsed');
+  assert.match(used, new RegExp(`Template:Greet ${run}`));
+  assert.match(used, new RegExp(`Template:Missing template ${run}`));
+  // Template changes show up straight away.
+  await edit(a, tpl, 'Howdy, {{{1}}}.');
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(user.replace(/ /g, '_'))}`);
+  assert.match(await a.textContent('.mw-parser-output'), /Howdy, Astro\./);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

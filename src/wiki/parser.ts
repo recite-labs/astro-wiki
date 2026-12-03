@@ -1,15 +1,19 @@
 /**
  * A wikitext → HTML parser that follows the structure of MediaWiki's legacy Parser.php:
- * strip (nowiki/pre/comments) → magic words → HTML sanitizer → tables → headings →
+ * preprocessor (templates, parser functions, variables; see preprocessor.ts) →
+ * strip (nowiki/pre/comments) → behaviour switches → HTML sanitizer → tables → headings →
  * internal links → quotes → external links → block levels (lists, paragraphs, <pre>) → TOC.
  *
- * Not supported (yet): template transclusion, parser functions, <ref>, images.
+ * Not supported (yet): <ref>, images, Lua modules.
  */
-import { config } from './config';
 import { escapeAttr, escapeHtml, stripTags } from './html';
 import { sanitizeAttributes, sanitizeHtml } from './sanitizer';
 import { anchorEncode, decodeHtmlEntities, NS, Title } from './title';
 import { formatTime } from './time';
+import { preprocess, type TemplateSource } from './preprocessor';
+import { HEADING_RE, markSectionHeadings } from './sections';
+
+export { HEADING_RE };
 
 export interface ParseOptions {
   /** The page being rendered. */
@@ -19,12 +23,16 @@ export interface ParseOptions {
   /** Show [edit] links next to headings (current revision only). */
   editSections?: boolean;
   now?: Date;
+  /** Load pages for transclusion: the latest wikitext, keyed by Title.key, null if missing. */
+  fetchTemplates?: (titles: Title[]) => Promise<Map<string, TemplateSource | null>>;
+  /** Origin used by {{fullurl:}} and {{SERVER}}. */
+  server?: string;
 }
 
 export interface Heading {
   level: number;
-  /** Section index used by action=edit&section=N. */
-  index: number;
+  /** Section index used by action=edit&section=N; null for headings that come from a template. */
+  index: number | null;
   anchor: string;
   /** Plain text of the heading. */
   text: string;
@@ -38,6 +46,10 @@ export interface ParseOutput {
   headings: Heading[];
   /** Titles linked from the page. */
   links: Title[];
+  /** Pages transcluded by the page (templates), including missing ones. */
+  templates: Title[];
+  /** Limit warnings from the preprocessor. */
+  warnings: string[];
 }
 
 const MARK = '\u007f';
@@ -103,11 +115,22 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   const redirect = getRedirectTarget(text);
   if (redirect) text = text.replace(REDIRECT_RE, '');
 
+  // Number the page's own headings before templates can add more.
+  text = markSectionHeadings(text, (n) => `${MARK}S${n}${MARK}`);
+  const pre = await preprocess(text, {
+    title: opts.title,
+    now,
+    fetchTemplates: opts.fetchTemplates,
+    linkExists: opts.linkExists,
+    server: opts.server,
+  });
+  text = pre.text;
+
   text = stripExtensionTags(text, st);
-  text = doMagicWords(text, st, opts.title, now);
+  text = doMagicWords(text, st);
   text = sanitizeHtml(text, (tag) => st.mark(tag, 'T'));
   text = doTables(text, st);
-  const headingMarks: { open: string; close: string; level: number }[] = [];
+  const headingMarks: HeadingMark[] = [];
   text = doHeadings(text, headingMarks);
   text = doInternalLinks(text, st);
   text = text.split('\n').map(doQuotes).join('\n');
@@ -121,7 +144,7 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   const usedAnchors = new Map<string, number>();
   const counters: number[] = [];
   const levelStack: number[] = [];
-  headingMarks.forEach((hm, i) => {
+  headingMarks.forEach((hm) => {
     const re = new RegExp(`${escapeRegex(hm.open)}([\\s\\S]*?)${escapeRegex(hm.close)}`);
     const m = re.exec(text);
     if (!m) return;
@@ -144,12 +167,12 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
       counters.push(1);
     }
     const number = counters.join('.');
-    headings.push({ level: hm.level, index: i + 1, anchor, text: plain, number });
+    headings.push({ level: hm.level, index: hm.section, anchor, text: plain, number });
 
     const editLink =
-      opts.editSections !== false && !st.flags.has('NOEDITSECTION')
+      opts.editSections !== false && !st.flags.has('NOEDITSECTION') && hm.section !== null
         ? `<span class="mw-editsection"><span class="mw-editsection-bracket">[</span><a href="${escapeAttr(
-            opts.title.url({ action: 'edit', section: i + 1 }),
+            opts.title.url({ action: 'edit', section: hm.section }),
           )}" title="Edit section: ${escapeAttr(plain)}">edit</a><span class="mw-editsection-bracket">]</span></span>`
         : '';
     const html = `<div class="mw-heading mw-heading${hm.level}"><h${hm.level} id="${escapeAttr(anchor)}">${inner}</h${hm.level}>${editLink}</div>`;
@@ -186,6 +209,8 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
     redirect,
     headings,
     links: dedupeTitles(internal),
+    templates: pre.templates,
+    warnings: pre.warnings,
   };
 }
 
@@ -240,7 +265,8 @@ function stripExtensionTags(text: string, st: ParserState): string {
   return text;
 }
 
-function doMagicWords(text: string, st: ParserState, title: Title, now: Date): string {
+/** Behaviour switches (__NOTOC__, …). Templates and variables are handled by the preprocessor. */
+function doMagicWords(text: string, st: ParserState): string {
   for (const sw of BEHAVIOR_SWITCHES) {
     const re = new RegExp(`__${sw}__`, 'g');
     if (re.test(text)) {
@@ -248,58 +274,11 @@ function doMagicWords(text: string, st: ParserState, title: Title, now: Date): s
       text = text.replace(re, sw === 'TOC' ? `${MARK}TOC${MARK}` : '');
     }
   }
-
-  // Template parameters ({{{1}}}) only mean something inside templates: show them literally.
+  // Template parameters left over on the page itself ({{{1}}}) are shown literally.
   text = text.replace(/\{\{\{[^{}]*\}\}\}/g, (m) => st.mark(escapeHtml(m)));
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const vars: Record<string, () => string> = {
-    PAGENAME: () => title.text,
-    PAGENAMEE: () => encodeURIComponent(title.dbKey),
-    FULLPAGENAME: () => title.prefixedText,
-    FULLPAGENAMEE: () => encodeURIComponent(title.prefixedDbKey),
-    BASEPAGENAME: () => title.baseText,
-    NAMESPACE: () => title.nsText,
-    TALKPAGENAME: () => title.talkPage().prefixedText,
-    SUBJECTPAGENAME: () => title.subjectPage().prefixedText,
-    SITENAME: () => config.siteName,
-    CURRENTYEAR: () => String(now.getUTCFullYear()),
-    CURRENTMONTH: () => pad(now.getUTCMonth() + 1),
-    CURRENTMONTHNAME: () => months[now.getUTCMonth()],
-    CURRENTDAY: () => String(now.getUTCDate()),
-    CURRENTDAY2: () => pad(now.getUTCDate()),
-    CURRENTDAYNAME: () => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getUTCDay()],
-    CURRENTTIME: () => `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`,
-    CURRENTHOUR: () => pad(now.getUTCHours()),
-    CURRENTTIMESTAMP: () => now.toISOString().replace(/[-:T]/g, '').slice(0, 14),
-    '!': () => '|',
-    '=': () => '=',
-  };
-
-  // Innermost-first so nested calls collapse.
-  for (let i = 0; i < 20; i++) {
-    let changed = false;
-    text = text.replace(/\{\{([^{}]*)\}\}/g, (whole, inner: string) => {
-      changed = true;
-      const [nameRaw] = inner.split('|');
-      const name = nameRaw.trim();
-      if (name in vars) return vars[name]();
-      if (/^(DISPLAYTITLE|DEFAULTSORT|DEFAULTSORTKEY|DEFAULTCATEGORYSORT)\s*:/.test(name)) return '';
-      if (name.startsWith('#') || name.includes(':') || name === '') {
-        // Parser functions and other magic we don't implement: show the source.
-        return st.mark(escapeHtml(whole));
-      }
-      // Template transclusion isn't implemented; link to the template instead.
-      const t = Title.newFromText(name, NS.TEMPLATE);
-      return t ? `[[:${t.prefixedText}]]` : st.mark(escapeHtml(whole));
-    });
-    if (!changed) break;
-  }
   return text;
 }
 
-/** {| table syntax |}, ported from Parser::handleTables. */
 function doTables(text: string, st: ParserState): string {
   const lines = text.split('\n');
   const out: string[] = [];
@@ -415,9 +394,17 @@ function doTables(text: string, st: ParserState): string {
   return out.join('\n');
 }
 
-export const HEADING_RE = /^(={1,6})(.+)\1[ \t]*$/;
+interface HeadingMark {
+  open: string;
+  close: string;
+  level: number;
+  /** Section number in the page's wikitext, or null for a heading produced by a template. */
+  section: number | null;
+}
 
-function doHeadings(text: string, marks: { open: string; close: string; level: number }[]): string {
+const SECTION_MARK_RE = /\u007fS(\d+)\u007f/;
+
+function doHeadings(text: string, marks: HeadingMark[]): string {
   return text
     .split('\n')
     .map((line) => {
@@ -427,8 +414,9 @@ function doHeadings(text: string, marks: { open: string; close: string; level: n
       const n = marks.length;
       const open = `${MARK}H${n}O${MARK}`;
       const close = `${MARK}H${n}C${MARK}`;
-      marks.push({ open, close, level });
-      return open + m[2].trim() + close;
+      const sm = SECTION_MARK_RE.exec(m[2]);
+      marks.push({ open, close, level, section: sm ? Number(sm[1]) : null });
+      return open + m[2].replace(SECTION_MARK_RE, '').trim() + close;
     })
     .join('\n');
 }
@@ -746,7 +734,7 @@ function buildToc(headings: Heading[]): string {
       if (d < depth) html += '</ul></li>'.repeat(depth - d);
     }
     depth = d;
-    html += `<li class="toclevel-${d} tocsection-${h.index}"><a href="#${escapeAttr(h.anchor)}"><span class="tocnumber">${h.number}</span> <span class="toctext">${escapeHtml(h.text)}</span></a>`;
+    html += `<li class="toclevel-${d} tocsection-${h.index ?? 'T'}"><a href="#${escapeAttr(h.anchor)}"><span class="tocnumber">${h.number}</span> <span class="toctext">${escapeHtml(h.text)}</span></a>`;
   }
   if (depth) html += '</li>' + '</ul></li>'.repeat(depth - 1) + '</ul>';
   return html + '</div>\n';

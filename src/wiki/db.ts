@@ -1,6 +1,8 @@
 /**
  * Data access for D1. Every function takes the D1 binding so the code stays testable.
  */
+import { getRedirectTarget } from './parser';
+import type { TemplateSource } from './preprocessor';
 import { NS, Title } from './title';
 import { nowIso } from './time';
 
@@ -98,6 +100,52 @@ export async function pagesExist(db: DB, titles: Title[]): Promise<Set<string>> 
     for (const r of results) result.add(`${r.page_namespace}:${r.page_title}`);
   }
   return result;
+}
+
+/**
+ * The latest wikitext of each page, for template transclusion, keyed by the requested
+ * Title.key. Redirects are followed once (MediaWiki transcludes the target); missing pages and
+ * double redirects map to null.
+ */
+export async function getPageTexts(db: DB, titles: Title[]): Promise<Map<string, TemplateSource | null>> {
+  const load = async (list: Title[]) => {
+    const found = new Map<string, { text: string; redirect: boolean }>();
+    const real = list.filter((t) => t.canExist);
+    for (let i = 0; i < real.length; i += 45) {
+      const chunk = real.slice(i, i + 45);
+      const where = chunk.map(() => '(page_namespace = ? AND page_title = ?)').join(' OR ');
+      const { results } = await db
+        .prepare(
+          `SELECT page_namespace, page_title, page_is_redirect, rev_content FROM page
+           JOIN revision ON rev_id = page_latest WHERE ${where}`,
+        )
+        .bind(...chunk.flatMap((t) => [t.ns, t.dbKey]))
+        .all<{ page_namespace: number; page_title: string; page_is_redirect: number; rev_content: string | null }>();
+      for (const r of results) {
+        found.set(`${r.page_namespace}:${r.page_title}`, { text: r.rev_content ?? '', redirect: !!r.page_is_redirect });
+      }
+    }
+    return found;
+  };
+
+  const out = new Map<string, TemplateSource | null>();
+  const first = await load(titles);
+  const redirects: [Title, Title][] = [];
+  for (const t of titles) {
+    const row = first.get(t.key);
+    const target = row?.redirect ? getRedirectTarget(row.text) : null;
+    if (!row) out.set(t.key, null);
+    else if (target && target.canExist && !target.equals(t)) redirects.push([t, target]);
+    else out.set(t.key, { title: t, text: row.text });
+  }
+  if (redirects.length) {
+    const second = await load(redirects.map(([, target]) => target));
+    for (const [t, target] of redirects) {
+      const row = second.get(target.key);
+      out.set(t.key, row && !row.redirect ? { title: Title.make(target.ns, target.dbKey), text: row.text } : null);
+    }
+  }
+  return out;
 }
 
 export async function getOrCreateActor(db: DB, userId: number | null, name: string): Promise<number> {

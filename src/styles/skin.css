@@ -198,6 +198,9 @@ table.wikitable caption { font-weight: var(--font-weight-bold); }
 .licensing { font-size: var(--font-size-x-small); color: var(--color-subtle); margin: 0; }
 .preview-heading { font-family: var(--font-family-heading-main); font-weight: var(--font-weight-normal); margin: 0 0 var(--spacing-50); }
 #wikiPreview { margin-bottom: var(--spacing-100); }
+.templatesUsed { margin-top: var(--spacing-100); font-size: var(--font-size-small); }
+.templatesUsed p { margin: 0 0 var(--spacing-25); }
+.templatesUsed ul { margin-top: 0; }
 
 /* Diffs (MediaWiki's DifferenceEngine look, with Codex content-added/removed tokens) */
 table.diff { width: 100%; border-spacing: 4px; table-layout: fixed; margin-bottom: var(--spacing-100); font-size: var(--font-size-small); }

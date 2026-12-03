@@ -55,6 +55,10 @@ export interface EditView extends ViewBase {
   /** Messages shown above the form (e.g. "session lost"). */
   notices: string[];
   previewHtml?: string;
+  /** Pages transcluded by the text ("Templates used on this page"). */
+  templates?: { title: Title; exists: boolean }[];
+  /** Preprocessor limit warnings for the preview. */
+  warnings?: string[];
   diff?: DiffRow[];
   conflict?: { yourText: string };
   isNew: boolean;

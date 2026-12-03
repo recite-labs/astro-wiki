@@ -5,12 +5,13 @@ import { config } from './config';
 import type { Ctx } from './context';
 import {
   byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage,
-  getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
+  getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
 import { diffRows } from './diff';
 import { logListHtml, userLinkHtml } from './format';
 import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform } from './parser';
+import { preprocess, substituteTemplates } from './preprocessor';
 import { getSection, replaceSection, sectionHeading } from './sections';
 import { formatTime, parseExpiry } from './time';
 import { NS, Title } from './title';
@@ -22,7 +23,30 @@ export async function render(ctx: Ctx, text: string, title: Title, editSections:
     title,
     editSections,
     linkExists: (titles) => pagesExist(ctx.db, titles),
+    fetchTemplates: (titles) => getPageTexts(ctx.db, titles),
+    server: ctx.url.origin,
   });
+}
+
+/** MediaWiki's pre-save transform: {{subst:}} first, then signatures and the pipe trick. */
+async function pst(ctx: Ctx, text: string, title: Title): Promise<string> {
+  const substituted = await substituteTemplates(text.replace(/\r\n?/g, '\n'), {
+    title,
+    now: new Date(),
+    linkExists: (titles) => pagesExist(ctx.db, titles),
+    fetchTemplates: (titles) => getPageTexts(ctx.db, titles),
+    server: ctx.url.origin,
+  });
+  return preSaveTransform(substituted, ctx.user.name, ctx.user.isAnon);
+}
+
+/** Transcluded pages with their existence, sorted like MediaWiki's list. */
+async function templateList(ctx: Ctx, titles: Title[]): Promise<{ title: Title; exists: boolean }[]> {
+  if (!titles.length) return [];
+  const existing = await pagesExist(ctx.db, titles);
+  return titles
+    .map((t) => ({ title: t, exists: existing.has(t.key) }))
+    .sort((a, b) => a.title.ns - b.title.ns || (a.title.dbKey < b.title.dbKey ? -1 : a.title.dbKey > b.title.dbKey ? 1 : 0));
 }
 
 async function tabState(ctx: Ctx, title: Title) {
@@ -204,7 +228,17 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
       base.summary = `/* ${sectionHeading(latest?.rev_content ?? '', Number(section)) ?? ''} */ `;
     }
     if (!page && title.ns === NS.MEDIAWIKI) text = '';
-    return { ...base, text, baseRevId: page?.page_latest ?? 0, oldid };
+    // "Templates used on this page", like MediaWiki's edit form.
+    const used = text.includes('{{')
+      ? (await preprocess(text, {
+          title,
+          now: new Date(),
+          fetchTemplates: (titles) => getPageTexts(db, titles),
+          linkExists: (titles) => pagesExist(db, titles),
+          server: ctx.url.origin,
+        })).templates
+      : [];
+    return { ...base, text, baseRevId: page?.page_latest ?? 0, oldid, templates: await templateList(ctx, used) };
   }
 
   // POST: action=submit
@@ -226,8 +260,10 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
   if (ctx.param('wpPreview') !== null) {
     let previewText = text;
     if (section === 'new' && sectionTitle) previewText = `== ${sectionTitle} ==\n\n${text}`;
-    const pst = preSaveTransform(previewText, ctx.user.name, ctx.user.isAnon);
-    view.previewHtml = (await render(ctx, pst, title, false)).html;
+    const out = await render(ctx, await pst(ctx, previewText, title), title, false);
+    view.previewHtml = out.html;
+    view.templates = await templateList(ctx, out.templates);
+    view.warnings = out.warnings;
     return view;
   }
   if (ctx.param('wpDiff') !== null) {
@@ -284,7 +320,7 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
     return view;
   }
 
-  fullText = preSaveTransform(fullText, ctx.user.name, ctx.user.isAnon);
+  fullText = await pst(ctx, fullText, title);
   let finalSummary = summary;
   if (section === 'new' && sectionTitle) finalSummary = `/* ${sectionTitle} */ new section`;
   if (!finalSummary && !page) finalSummary = autoSummaryForNew(fullText);

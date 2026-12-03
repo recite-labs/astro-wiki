@@ -3,7 +3,7 @@
  * first heading; section N runs from heading N up to the next heading of the same or higher level,
  * so it includes its subsections.
  */
-import { HEADING_RE } from './parser';
+export const HEADING_RE = /^(={1,6})(.+)\1[ \t]*$/;
 
 interface SectionBounds {
   start: number;
@@ -30,6 +30,20 @@ function findHeadings(text: string): SectionBounds[] {
     pos += line.length + 1;
   }
   return out;
+}
+
+/**
+ * Tag each heading line of the page's own wikitext with its section number (after the leading
+ * '=' signs), so the parser can tell them apart from headings that templates produce. Those get
+ * no [edit] link, and don't shift the numbering, just as in MediaWiki.
+ */
+export function markSectionHeadings(text: string, marker: (n: number) => string): string {
+  const hs = findHeadings(text);
+  for (let i = hs.length - 1; i >= 0; i--) {
+    const at = hs[i].start + hs[i].level;
+    text = text.slice(0, at) + marker(i + 1) + text.slice(at);
+  }
+  return text;
 }
 
 export function sectionCount(text: string): number {

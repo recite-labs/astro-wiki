@@ -100,7 +100,10 @@ export class Title {
       s = s.slice(0, hash).trim();
     }
     // Leading colon forces the main namespace / suppresses special link behaviour.
-    if (s.startsWith(':')) s = s.slice(1).trim();
+    if (s.startsWith(':')) {
+      s = s.slice(1).trim();
+      defaultNs = NS.MAIN;
+    }
 
     let ns = defaultNs;
     let interwiki = '';

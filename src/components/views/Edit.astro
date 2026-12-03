@@ -34,6 +34,7 @@ const isNewSection = view.section === 'new';
   <div id="wikiPreview">
     <h2 class="preview-heading">Preview</h2>
     <Message type="warning"><strong>Remember that this is only a preview.</strong> Your changes have not yet been saved!</Message>
+    {view.warnings?.map((w) => <Message type="warning">{w}</Message>)}
     <div class="mw-parser-output" set:html={view.previewHtml} />
     <hr />
   </div>
@@ -84,6 +85,19 @@ const isNewSection = view.section === 'new';
       </div>
     )}
   </form>
+)}
+{view.templates && view.templates.length > 0 && (
+  <div class="templatesUsed">
+    <p>{view.previewHtml !== undefined ? 'Templates used in this preview:' : 'Templates used on this page:'}</p>
+    <ul>
+      {view.templates.map(({ title: tt, exists }) => (
+        <li>
+          <a href={exists ? tt.url() : tt.url({ action: 'edit', redlink: 1 })} class:list={[{ new: !exists }]}>{tt.prefixedText}</a>{' '}
+          (<a href={tt.url({ action: 'edit' })}>{exists ? 'edit' : 'create'}</a>)
+        </li>
+      ))}
+    </ul>
+  </div>
 )}
 {view.conflict && (
   <div id="wpConflict">
