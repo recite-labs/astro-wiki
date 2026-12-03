@@ -5,7 +5,7 @@
  *   /w/index.php?title=Title&diff=N      → diff
  */
 import type { AstroGlobal } from 'astro';
-import { diffAction, editAction, historyAction, protectAction, purgeAction, rawAction, rollbackAction, viewAction } from './actions';
+import { diffAction, editAction, historyAction, protectAction, purgeAction, rawAction, rollbackAction, viewAction, watchAction } from './actions';
 import { config } from './config';
 import { deleteAction, moveAction } from './pageops';
 import { makeContext, type Ctx } from './context';
@@ -62,6 +62,9 @@ async function route(ctx: Ctx, rawTitle: string | null): Promise<View | Response
       return deleteAction(ctx, title);
     case 'move':
       return moveAction(ctx, title);
+    case 'watch':
+    case 'unwatch':
+      return watchAction(ctx, title, action === 'watch');
     case 'protect':
     case 'unprotect':
       return protectAction(ctx, title);

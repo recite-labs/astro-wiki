@@ -72,6 +72,16 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 - Special:RefreshLinks (sysops) rebuilds the tables in batches. Run it once after upgrading a wiki
   created before the link tables existed.
 
+**Watchlists**
+
+- A ☆/★ tab (a plain form, no JavaScript) and `action=watch` / `action=unwatch` watch a page together
+  with its talk page. "Watch this page" on the edit form is checked by default, like MediaWiki's
+  default preference.
+- Special:Watchlist lists recent changes to watched pages. Edits by others since your last visit
+  are shown in bold until you view the page, or until you click "Mark all pages as seen".
+- Special:EditWatchlist removes titles; Special:EditWatchlist/raw edits the list as plain text.
+  Moving a page keeps it on its watchers' lists.
+
 **Accounts and permissions**
 
 - Accounts: sign up, log in and log out, change password, login throttling.
@@ -87,7 +97,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
+RecentChanges, Watchlist, EditWatchlist, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
 UserRights, Block, Unblock, BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -106,7 +116,7 @@ design system:
 ### Not implemented yet
 
 Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, moving subpages,
-watchlists, preferences, email and the MediaWiki API (`api.php`).
+preferences, email and the MediaWiki API (`api.php`).
 
 ## Run locally
 
@@ -173,6 +183,7 @@ The end-to-end suite covers:
 - category listings, sort keys and hidden categories
 - undo and rollback
 - moving (with talk page, over a redirect, delete-and-move), deleting and undeleting
+- watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -185,6 +196,7 @@ src/wiki/parser.ts        wikitext → HTML
 src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
 src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollback, purge
 src/wiki/pageops.ts       move, delete and undelete
+src/wiki/watchlist.ts     watchlist storage and notifications
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries

@@ -533,6 +533,72 @@ await step('move, delete and undelete pages', async () => {
   assert.match(await a.textContent('#bodyContent'), new RegExp(`deleted page ${blocker}`));
 });
 
+await step('watchlist: watch star, unseen changes, edit and raw editor', async () => {
+  const w = `Watched ${run}`;
+  const other = `Also watched ${run}`;
+  const url = (t, q = '') => `${BASE}/w/index.php?title=${encodeURIComponent(t)}${q}`;
+  const watchlistRows = async () => {
+    await a.goto(`${BASE}/wiki/Special:Watchlist`);
+    return a.locator('.changeslist li', { hasText: w });
+  };
+  // Pages you create are watched by default, with their talk page.
+  await edit(a, w, 'Watch me');
+  assert.equal(await a.locator('#ca-unwatch').count(), 1);
+  await a.goto(url(`Talk:${w}`));
+  assert.equal(await a.locator('#ca-unwatch').count(), 1);
+  // Someone else's edit shows in bold until the page is visited.
+  await edit(b, w, 'Watch me, edited by Bob');
+  let rows = await watchlistRows();
+  assert.ok((await rows.count()) >= 2);
+  assert.match(await rows.first().getAttribute('class'), /mw-changeslist-line-watched/);
+  assert.match(await a.textContent('.watchlist-header'), /Mark all pages as seen/);
+  await a.goto(url(w));
+  rows = await watchlistRows();
+  assert.doesNotMatch((await rows.first().getAttribute('class')) ?? '', /mw-changeslist-line-watched/);
+  // The star toggles; unchecking "Watch this page" when saving unwatches too.
+  await a.goto(url(w));
+  await a.click('#ca-unwatch button');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('#ca-watch').count(), 1);
+  assert.equal(await (await watchlistRows()).count(), 0);
+  await a.goto(url(w));
+  await a.click('#ca-watch button');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('#ca-unwatch').count(), 1);
+  await a.goto(url(w, '&action=edit'));
+  assert.equal(await a.isChecked('#wpWatchthis'), true);
+  await a.fill('#wpTextbox1', 'Watch me, third version');
+  await a.uncheck('#wpWatchthis', { force: true });
+  await a.click('button[name=wpSave]');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('#ca-watch').count(), 1);
+  // The raw editor replaces the list; the normal editor removes checked titles.
+  await a.goto(`${BASE}/wiki/Special:EditWatchlist/raw`);
+  await a.fill('textarea[name=wpTitles]', `${w}\n${other}`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), /Your watchlist has been updated/);
+  await a.goto(`${BASE}/wiki/Special:EditWatchlist`);
+  assert.equal(await a.locator(`.mw-watchlist-titles input[value="${w}"]`).count(), 1);
+  assert.equal(await a.locator(`.mw-watchlist-titles input[value="${other}"]`).count(), 1);
+  await a.check(`.mw-watchlist-titles input[value="${other}"]`, { force: true });
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), /1 title was removed/);
+  assert.equal(await a.locator(`.mw-watchlist-titles input[value="${other}"]`).count(), 0);
+  // Moving a page keeps it on the watchlist under the new name.
+  await a.goto(`${BASE}/wiki/Special:MovePage/${encodeURIComponent(w)}`);
+  await a.fill('input[name=wpNewTitle]', `${w} moved`);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  await a.goto(url(`${w} moved`));
+  assert.equal(await a.locator('#ca-unwatch').count(), 1);
+  // Anonymous users have no watchlist.
+  await anon.goto(`${BASE}/wiki/Special:Watchlist`);
+  assert.match(await anon.textContent('#bodyContent'), /log in/);
+  assert.equal(await anon.locator('#ca-watch, #ca-unwatch').count(), 0);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

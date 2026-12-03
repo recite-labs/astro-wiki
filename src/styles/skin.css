@@ -88,6 +88,16 @@ a.mw-selflink { font-weight: var(--font-weight-bold); color: inherit; }
 .tabs li.new a { color: var(--color-destructive); }
 .tabs li a:hover { text-decoration: none; border-bottom-color: var(--border-color-subtle); }
 .tabs li.selected a:hover { border-bottom-color: var(--border-color-progressive); }
+.tabs li.watch-tab form { margin: 0; }
+.tabs li.watch-tab button {
+  padding: var(--spacing-50) var(--spacing-75) 6px; border-bottom: var(--border-width-thick) solid transparent;
+  font-size: var(--font-size-medium); line-height: 1; color: var(--color-progressive);
+}
+.tabs li.watch-tab button:hover { text-decoration: none; border-bottom-color: var(--border-color-subtle); }
+.watch-tab__label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.changeslist li.mw-changeslist-line-watched .mw-changeslist-title { font-weight: var(--font-weight-bold); }
+.watchlist-header { margin-bottom: var(--spacing-75); }
+.watchlist-header form { display: inline; }
 
 .body {
   position: relative; margin-top: -1px;

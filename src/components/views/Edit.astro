@@ -75,6 +75,7 @@ const isNewSection = view.section === 'new';
           </div>
         )}
         {view.canMinor && <Toggle id="wpMinoredit" name="wpMinoredit" value="1" label="This is a minor edit" checked={view.minor} />}
+        {view.watchThis !== undefined && <Toggle id="wpWatchthis" name="wpWatchthis" value="1" label="Watch this page" checked={view.watchThis} />}
         <p class="licensing">By publishing changes, you agree that your contribution is released under the wiki's content licence.</p>
         <div class="editButtons">
           <button type="submit" name="wpSave" value="1" class="cdx-button cdx-button--action-progressive cdx-button--weight-primary" accesskey="s">{view.isNew ? 'Save page' : 'Save changes'}</button>

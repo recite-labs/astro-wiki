@@ -68,6 +68,8 @@ export interface EditView extends ViewBase {
   diff?: DiffRow[];
   conflict?: { yourText: string };
   isNew: boolean;
+  /** "Watch this page" checkbox state; undefined for anonymous users. */
+  watchThis?: boolean;
   oldid?: number;
   protectedLevel: string | null;
 }
@@ -109,7 +111,9 @@ export interface ProtectView extends ViewBase {
 
 export interface ChangeListView extends ViewBase {
   kind: 'changes';
-  mode: 'recent' | 'contribs';
+  mode: 'recent' | 'contribs' | 'watchlist';
+  /** Watchlist: number of watched pages (not counting talk pages). */
+  watchCount?: number;
   rows: ChangeRow[];
   options: { days: number; limit: number; hideMinor: boolean; namespace: number | null; target?: string };
   targetIsAnon?: boolean;

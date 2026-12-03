@@ -14,6 +14,7 @@ import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { movePageSpecial, undeleteSpecial } from './pageops';
+import { getWatchedTitles, markAllSeen, removeFromWatchlist, replaceWatchlist } from './watchlist';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
 import { can } from './user';
@@ -249,6 +250,97 @@ const recentChanges: Handler = async (ctx) => {
     nextOffset: rows.length > options.limit ? rows[options.limit - 1].rev_id : null,
     noindex: true,
   };
+};
+
+function loginToWatch(name: string): View {
+  return errorView(
+    'Not logged in',
+    `You must <a href="${escapeAttr(specialPage('UserLogin').url({ returnto: `Special:${name}` }))}">log in</a> to view or edit your watchlist.`,
+    401,
+    specialPage(name),
+  );
+}
+
+/** Special:Watchlist: recent changes to watched pages; unseen ones in bold. */
+const watchlist: Handler = async (ctx) => {
+  if (ctx.user.isAnon) return loginToWatch('Watchlist');
+  if (ctx.isPost && ctx.tokenOk() && ctx.param('markseen') === '1') {
+    await markAllSeen(ctx.db, ctx.user.id);
+    return ctx.redirect(specialPage('Watchlist').url(), 303);
+  }
+  const options = changeListOptions(ctx);
+  const before = Number(ctx.param('offset')) || undefined;
+  const rows = await getRecentChanges(ctx.db, { ...options, limit: options.limit + 1, before, watcher: ctx.user.id });
+  return {
+    kind: 'changes',
+    mode: 'watchlist',
+    heading: 'Watchlist',
+    title: specialPage('Watchlist'),
+    action: 'special',
+    rows: rows.slice(0, options.limit),
+    options,
+    watchCount: (await getWatchedTitles(ctx.db, ctx.user.id)).length,
+    nextOffset: rows.length > options.limit ? rows[options.limit - 1].rev_id : null,
+    noindex: true,
+  };
+};
+
+/** Special:EditWatchlist (remove titles) and Special:EditWatchlist/raw (one title per line). */
+const editWatchlist: Handler = async (ctx, sub) => {
+  if (ctx.user.isAnon) return loginToWatch('EditWatchlist');
+  const raw = sub.toLowerCase() === 'raw';
+  const self = specialPage('EditWatchlist', raw ? 'raw' : undefined);
+  const errors: string[] = [];
+  let success: string | undefined;
+  if (ctx.isPost) {
+    if (!ctx.tokenOk()) errors.push('Your session expired. Please try again.');
+    else if (raw) {
+      const lines = (ctx.param('wpTitles') ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const titles: Title[] = [];
+      const bad: string[] = [];
+      for (const line of lines) {
+        const t = Title.newFromText(line);
+        if (t && t.canExist) titles.push(t);
+        else bad.push(line);
+      }
+      if (bad.length) errors.push(`These titles are invalid and were not saved: ${bad.map(escapeHtml).join(', ')}`);
+      else {
+        await replaceWatchlist(ctx.db, ctx.user.id, titles);
+        success = 'Your watchlist has been updated.';
+      }
+    } else {
+      const titles = (ctx.form?.getAll('titles') ?? []).map((v) => Title.newFromText(String(v))).filter((t): t is Title => !!t && t.canExist);
+      await removeFromWatchlist(ctx.db, ctx.user.id, titles);
+      success = `${titles.length} title${titles.length === 1 ? ' was' : 's were'} removed from your watchlist.`;
+    }
+  }
+  const watched = await getWatchedTitles(ctx.db, ctx.user.id);
+  const links = `<p>${link(specialPage('Watchlist'), 'View relevant changes')} | ${raw ? link(specialPage('EditWatchlist'), 'View and edit watchlist') : link(specialPage('EditWatchlist', 'raw'), 'Edit raw watchlist')}</p>`;
+  if (raw) {
+    return formView(ctx, 'EditWatchlist', 'Edit raw watchlist', {
+      method: 'post', action: self.url(), submit: 'Update watchlist',
+      fields: [{ type: 'textarea', name: 'wpTitles', label: 'Titles', value: watched.map((t) => t.prefixedText).join('\n'), help: 'One title per line. Talk pages are watched together with their subject pages.' }],
+    }, { title: self, errors, success, intro: links + '<p>Titles on your watchlist are shown below, one per line. Add or remove lines and click "Update watchlist".</p>' });
+  }
+  const byNs = new Map<number, Title[]>();
+  for (const t of watched) byNs.set(t.ns, [...(byNs.get(t.ns) ?? []), t]);
+  let html = '';
+  for (const [ns, titles] of byNs) {
+    html += `<h3>${escapeHtml(ns === NS.MAIN ? '(Main)' : (NAMESPACE_NAMES[ns] ?? String(ns)).replace(/_/g, ' '))}</h3><ul class="mw-watchlist-titles">`;
+    html += titles
+      .map((t) => `<li><label><input type="checkbox" name="titles" value="${escapeAttr(t.prefixedText)}"> </label>${link(t)} (${link(t.talkPage(), 'talk')} | ${link(t, 'history', { action: 'history' })})</li>`)
+      .join('');
+    html += '</ul>';
+  }
+  return formView(ctx, 'EditWatchlist', 'Edit watchlist', watched.length ? {
+    method: 'post', action: self.url(), submit: 'Remove titles',
+    fields: [{ type: 'html', name: 'list', html }],
+  } : null, {
+    title: self, errors, success,
+    intro: links + (watched.length
+      ? `<p>Your watchlist has ${watched.length} title${watched.length === 1 ? '' : 's'}, not counting talk pages. To remove a title, check the box next to it and click "Remove titles".</p>`
+      : '<p>Your watchlist is empty.</p>'),
+  });
 };
 
 /** "rollback" links for the contributions that are still the latest revision of their page. */
@@ -833,6 +925,8 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'UserLogout', heading: 'Log out', group: 'Login / create account', handler: userLogout, public: true, restricted: (c) => !c.user.isAnon },
   { name: 'ChangePassword', heading: 'Change password', group: 'Login / create account', handler: changePassword, restricted: (c) => !c.user.isAnon },
   { name: 'RecentChanges', heading: 'Recent changes', group: 'Recent changes and logs', handler: recentChanges },
+  { name: 'Watchlist', heading: 'Watchlist', group: 'Recent changes and logs', handler: watchlist, restricted: (c) => !c.user.isAnon },
+  { name: 'EditWatchlist', heading: 'Edit watchlist', group: 'Recent changes and logs', handler: editWatchlist, restricted: (c) => !c.user.isAnon },
   { name: 'Log', heading: 'Logs', group: 'Recent changes and logs', handler: logPage },
   { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
   { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },

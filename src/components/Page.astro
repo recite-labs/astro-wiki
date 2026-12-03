@@ -11,6 +11,7 @@ import { NS, Title } from '../wiki/title';
 import { can } from '../wiki/user';
 import { specialPage, userPage, userTalkPage } from '../wiki/format';
 import { formatDate } from '../wiki/time';
+import { isWatched } from '../wiki/watchlist';
 import Article from './views/Article.astro';
 import Missing from './views/Missing.astro';
 import Edit from './views/Edit.astro';
@@ -28,6 +29,7 @@ interface Props {
 }
 const { view, ctx } = Astro.props;
 const user = ctx.user;
+const watched = view.title && !view.title.isSpecial && view.title.canExist && !user.isAnon ? await isWatched(ctx.db, user.id, view.title) : null;
 const title = view.title;
 const mainPage = Title.newFromText(config.mainPage)!;
 
@@ -143,6 +145,7 @@ const editSuffix = view.kind === 'edit' && !view.errors.length && view.section ?
               <>
                 <li><a href={userPage(user.name).url()} class="pt-userpage">{user.name}</a></li>
                 <li><a href={userTalkPage(user.name).url()}>Talk</a></li>
+                <li><a href={specialPage('Watchlist').url()} id="pt-watchlist">Watchlist</a></li>
                 <li><a href={specialPage('Contributions', user.name).url()}>Contributions</a></li>
                 <li><a href={specialPage('ChangePassword').url()}>Password</a></li>
                 <li>
@@ -209,6 +212,16 @@ const editSuffix = view.kind === 'edit' && !view.errors.length && view.section ?
                     <a href={t.href}>{t.label}</a>
                   </li>
                 ))}
+                {watched !== null && title && (
+                  <li id={watched ? 'ca-unwatch' : 'ca-watch'} class="watch-tab">
+                    <form method="post" action={title.url({ action: watched ? 'unwatch' : 'watch' })}>
+                      <input type="hidden" name="wpEditToken" value={ctx.csrfToken} />
+                      <button type="submit" class="link-button" title={watched ? 'Remove this page from your watchlist' : 'Add this page to your watchlist'}>
+                        {watched ? '★' : '☆'}<span class="watch-tab__label">{watched ? 'Unwatch' : 'Watch'}</span>
+                      </button>
+                    </form>
+                  </li>
+                )}
               </ul>
             </nav>
           </div>

@@ -13,6 +13,7 @@ import { linkDataFromParse, linksUpdateStatements } from './links';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
 import { deletedNotice } from './pageops';
+import { isWatched, markSeen, notifyWatchersStatement, setWatched } from './watchlist';
 import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform, type ParseOutput } from './parser';
 import { preprocess, substituteTemplates } from './preprocessor';
@@ -122,6 +123,7 @@ export async function viewAction(ctx: Ctx, title: Title): Promise<View | Respons
 
   const rev = await getRevision(ctx.db, page.page_latest);
   if (!rev) return errorView('Error', 'The current revision of this page is missing.', 500, title);
+  if (!ctx.user.isAnon) await markSeen(ctx.db, ctx.user.id, title);
 
   // Follow redirects (one hop), unless ?redirect=no.
   if (page.page_is_redirect && ctx.param('redirect') !== 'no') {
@@ -254,6 +256,8 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
     notices: [],
     isNew: !page,
     protectedLevel: restriction?.level ?? null,
+    // Like MediaWiki's default preference, pages you edit are added to your watchlist.
+    watchThis: ctx.user.isAnon ? undefined : ctx.isPost ? ctx.param('wpWatchthis') === '1' : true,
     ...tabs,
   };
 
@@ -454,7 +458,10 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
     };
   }
 
-  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, fullText, { created: result.created });
+  if (result.status === 'saved') {
+    await updatePageLinks(ctx, title, result.pageId, result.revId, fullText, { created: result.created });
+    await afterEdit(ctx, title, result.revId, view.watchThis);
+  }
 
   let anchor = '';
   if (sectionNum !== null) {
@@ -465,6 +472,19 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
   }
   const after = getRedirectTarget(fullText) ? title.url({ redirect: 'no' }) : title.url();
   return ctx.redirect(after + (anchor ? encodeURI(anchor) : ''), 303);
+}
+
+/** Watchlist bookkeeping after a save: notify other watchers, apply "Watch this page". */
+export async function afterEdit(ctx: Ctx, title: Title, revId: number, watchThis?: boolean) {
+  try {
+    await notifyWatchersStatement(ctx.db, title, revId, ctx.user.id).run();
+    if (!ctx.user.isAnon && watchThis !== undefined) {
+      const was = await isWatched(ctx.db, ctx.user.id, title);
+      if (was !== watchThis) await setWatched(ctx.db, ctx.user.id, title, watchThis);
+    }
+  } catch (e) {
+    console.error('watchlist update failed', title.prefixedText, e);
+  }
 }
 
 function autoSummaryForNew(text: string): string {
@@ -551,7 +571,10 @@ export async function rollbackAction(ctx: Ctx, title: Title): Promise<View | Res
     baseRevId: page.page_latest, isRedirect: !!getRedirectTarget(text),
   });
   if (result.status === 'conflict') return fail('Someone else edited the page while you were rolling back. Please try again.', 409);
-  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, text);
+  if (result.status === 'saved') {
+    await updatePageLinks(ctx, title, result.pageId, result.revId, text);
+    await afterEdit(ctx, title, result.revId);
+  }
   return {
     kind: 'message',
     heading: 'Rollback finished',
@@ -777,3 +800,30 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
   return ctx.redirect(title.url(), 303);
 }
 
+
+// ---- watch ----------------------------------------------------------------------------------
+
+/** action=watch / action=unwatch: a POST from the ☆ tab, or a confirmation form. */
+export async function watchAction(ctx: Ctx, title: Title, watch: boolean): Promise<View | Response> {
+  if (ctx.user.isAnon) {
+    return errorView('Login required', `Please <a href="${escapeAttr(Title.make(NS.SPECIAL, 'UserLogin').url({ returnto: title.prefixedDbKey }))}">log in</a> to modify your watchlist.`, 401, title);
+  }
+  if (!title.canExist) return errorView('Bad title', 'This page cannot be watched.', 400, title);
+  if (ctx.isPost && ctx.tokenOk()) {
+    await setWatched(ctx.db, ctx.user.id, title, watch);
+    return ctx.redirect(title.url(), 303);
+  }
+  return {
+    kind: 'form',
+    heading: title.prefixedText,
+    headingPrefix: watch ? 'Watch ' : 'Unwatch ',
+    title,
+    action: 'other',
+    noindex: true,
+    errors: ctx.isPost ? ['Your session expired. Please try again.'] : [],
+    intro: watch
+      ? `<p>Add "${escapeHtml(title.prefixedText)}" and its talk page to your watchlist?</p>`
+      : `<p>Remove "${escapeHtml(title.prefixedText)}" and its talk page from your watchlist?</p>`,
+    form: { method: 'post', action: title.url({ action: watch ? 'watch' : 'unwatch' }), submit: 'OK', fields: [] },
+  };
+}

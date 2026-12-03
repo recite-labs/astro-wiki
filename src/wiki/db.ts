@@ -251,14 +251,19 @@ export interface ChangeRow extends HistoryRow {
   page_namespace: number;
   page_title: string;
   page_latest: number;
+  /** Watchlist only: first unseen edit time, if any. */
+  wl_notificationtimestamp?: string | null;
 }
 
 export async function getRecentChanges(
   db: DB,
-  opts: { limit: number; days: number; hideMinor?: boolean; namespace?: number | null; actorId?: number; before?: number },
+  opts: { limit: number; days: number; hideMinor?: boolean; namespace?: number | null; actorId?: number; before?: number; watcher?: number },
 ): Promise<ChangeRow[]> {
   const where: string[] = [];
   const params: unknown[] = [];
+  // Special:Watchlist: only pages the user watches.
+  const watchJoin = opts.watcher ? 'JOIN watchlist ON wl_user = ? AND wl_namespace = page_namespace AND wl_title = page_title' : '';
+  if (opts.watcher) params.push(opts.watcher);
   if (opts.actorId) {
     where.push('r.rev_actor = ?');
     params.push(opts.actorId);
@@ -279,7 +284,8 @@ export async function getRecentChanges(
   const { results } = await db
     .prepare(
       `SELECT ${REV_FIELDS.replace(/rev_/g, 'r.rev_')}, p.rev_len AS parent_len, page_namespace, page_title, page_latest
-       FROM revision r JOIN actor ON actor_id = r.rev_actor JOIN page ON page_id = r.rev_page
+         ${opts.watcher ? ', wl_notificationtimestamp' : ''}
+       FROM revision r JOIN actor ON actor_id = r.rev_actor JOIN page ON page_id = r.rev_page ${watchJoin}
        LEFT JOIN revision p ON p.rev_id = r.rev_parent_id
        WHERE ${where.join(' AND ')} ORDER BY r.rev_id DESC LIMIT ?`,
     )

@@ -19,6 +19,7 @@ import { touchBacklinksStatements } from './parsercache';
 import { formatTime, nowIso } from './time';
 import { NS, Title } from './title';
 import { can, editPermissionErrors, rightForLevel } from './user';
+import { copyWatchersStatements, notifyWatchersStatement } from './watchlist';
 import { errorView, type FormField, type FormView, type View } from './views';
 
 const PAGE_GUARD = 'EXISTS (SELECT 1 FROM page WHERE page_id = ? AND page_latest = ?)';
@@ -239,13 +240,17 @@ async function moveOne(
     }),
     ...touchBacklinksStatements(db, from, !opts.redirect),
     ...touchBacklinksStatements(db, to, true),
+    ...copyWatchersStatements(db, from, to),
   );
   if (!(await runGuarded(db, stmts))) return false;
 
   // Link tables: the moved page under its new title (its category type may have changed) and the redirect.
   const moved = await getPage(db, to);
   const movedRev = moved ? await getRevision(db, moved.page_latest) : null;
-  if (moved && movedRev) await updatePageLinks(ctx, to, moved.page_id, moved.page_latest, movedRev.rev_content ?? '', { touchBacklinks: false });
+  if (moved && movedRev) {
+    await updatePageLinks(ctx, to, moved.page_id, moved.page_latest, movedRev.rev_content ?? '', { touchBacklinks: false });
+    await notifyWatchersStatement(db, to, moved.page_latest, ctx.user.id).run();
+  }
   if (opts.redirect) {
     const redirect = await getPage(db, from);
     if (redirect) await updatePageLinks(ctx, from, redirect.page_id, redirect.page_latest, text, { touchBacklinks: false });
