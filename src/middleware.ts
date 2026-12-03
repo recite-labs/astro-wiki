@@ -33,7 +33,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Wiki content can never contain scripts (the sanitizer strips them); CSP is defence in depth.
   // Only in production: the dev server injects inline scripts.
   if (import.meta.env.PROD) {
-    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
+    // Cloudflare Turnstile (CAPTCHA) loads a script and an iframe from challenges.cloudflare.com.
+    const turnstile = env.TURNSTILE_SITE_KEY ? ' https://challenges.cloudflare.com' : '';
+    headers.set(
+      'Content-Security-Policy',
+      `default-src 'self'; script-src 'self'${turnstile}; frame-src 'self'${turnstile}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
+    );
   }
   return response;
 });

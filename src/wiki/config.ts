@@ -20,7 +20,10 @@ export type Right =
   | 'move' // rename pages
   | 'suppressredirect' // move without leaving a redirect behind
   | 'delete' // delete pages (and see deleted history)
-  | 'undelete'; // restore deleted pages
+  | 'undelete' // restore deleted pages
+  | 'noratelimit' // not affected by rateLimits
+  | 'skipcaptcha' // never asked to solve a CAPTCHA
+  | 'abuselog'; // view Special:AbuseLog
 
 export const config = {
   /** $wgSitename */
@@ -43,10 +46,10 @@ export const config = {
   groupPermissions: {
     '*': { read: true, createaccount: true },
     user: { edit: true, createpage: true, createtalk: true, minoredit: true, move: true },
-    autoconfirmed: { editsemiprotected: true },
+    autoconfirmed: { editsemiprotected: true, skipcaptcha: true },
     sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true, rollback: true,
-      suppressredirect: true, delete: true, undelete: true },
-    bureaucrat: { userrights: true },
+      suppressredirect: true, delete: true, undelete: true, noratelimit: true, skipcaptcha: true, abuselog: true },
+    bureaucrat: { userrights: true, noratelimit: true },
   } as Record<string, Partial<Record<Right, boolean>>>,
 
   /** Groups a bureaucrat can add or remove on Special:UserRights. */
@@ -89,6 +92,38 @@ export const config = {
   /** Failed logins allowed per account name within loginThrottleWindow seconds. */
   loginThrottleCount: 5,
   loginThrottleWindow: 300,
+
+  /**
+   * $wgRateLimits: per action, [max actions, per seconds] for each kind of limit:
+   *   anon   – logged-out visitors, per IP address
+   *   ip     – logged-out visitors and new accounts, per IP address
+   *   newbie – accounts that are not autoconfirmed yet, per account
+   *   user   – every account; a group name (e.g. sysop) overrides it with a more generous limit
+   * Users with the 'noratelimit' right (sysops) are never limited. The defaults are MediaWiki's.
+   */
+  rateLimits: {
+    edit: { anon: [8, 60], newbie: [8, 60], user: [90, 60] },
+    move: { newbie: [2, 120], user: [8, 60] },
+    rollback: { user: [10, 60] },
+    purge: { anon: [30, 60] },
+    createaccount: { ip: [6, 86400] },
+  } as Record<string, Record<string, [number, number]>>,
+
+  /**
+   * SpamBlacklist: regular expressions matched against the host name of every external link an
+   * edit adds (e.g. 'casino-[a-z]+\\.example'). Sysops can add more on the page
+   * MediaWiki:Spam-blacklist, one per line, with # comments, as with the SpamBlacklist extension.
+   */
+  spamBlacklist: [] as string[],
+  /** $wgSpamRegex: regular expressions matched against the whole text of a save. */
+  spamRegex: [] as string[],
+
+  /**
+   * Cloudflare Turnstile CAPTCHA (ConfirmEdit). It's on when the TURNSTILE_SITE_KEY variable and
+   * the TURNSTILE_SECRET_KEY secret are set. Users with 'skipcaptcha' (autoconfirmed users and
+   * sysops) never see it.
+   */
+  captcha: { createAccount: true, addUrl: true },
 
   /** Max page size in bytes ($wgMaxArticleSize, MediaWiki default 2 MiB). */
   maxArticleSize: 2 * 1024 * 1024,

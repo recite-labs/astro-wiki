@@ -15,6 +15,7 @@ import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { movePageSpecial, undeleteSpecial } from './pageops';
 import { buildMatch, searchText } from './search';
+import { captchaHtml, captchaSiteKey, getAbuseLog, logAbuse, needsCaptcha, pingLimiter, verifyCaptcha } from './antispam';
 import { getWatchedTitles, markAllSeen, removeFromWatchlist, replaceWatchlist } from './watchlist';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
@@ -124,6 +125,7 @@ const createAccount: Handler = async (ctx) => {
       { type: 'password', name: 'wpPassword', label: 'Password', required: true, autocomplete: 'new-password', help: `At least ${config.minPasswordLength} characters.` },
       { type: 'password', name: 'retype', label: 'Confirm password', required: true, autocomplete: 'new-password' },
       { type: 'email', name: 'email', label: 'Email address (optional)', value: email, autocomplete: 'email' },
+      ...(needsCaptcha(ctx, 'createAccount') ? [{ type: 'html' as const, name: 'captcha', html: captchaHtml(captchaSiteKey()!) }] : []),
     ],
   });
   const intro = `<p>Already have an account? ${link(specialPage('UserLogin'), 'Log in')}</p>`;
@@ -145,6 +147,19 @@ const createAccount: Handler = async (ctx) => {
   if (name && password.toLowerCase() === name.toLowerCase()) view.errors.push('Your password must be different from your username.');
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) view.errors.push('The email address is not valid.');
   if (view.errors.length || !name) return view;
+  if (needsCaptcha(ctx, 'createAccount') && !(await verifyCaptcha(ctx))) {
+    await logAbuse(ctx, 'createaccount', userPage(name), 'captcha', 'failed');
+    view.errors.push('Please complete the anti-spam check before creating your account.');
+    return view;
+  }
+  if (await pingLimiter(ctx, 'createaccount', userPage(name))) {
+    const [max, secs] = config.rateLimits.createaccount?.ip ?? [0, 0];
+    view.errors.push(
+      `Visitors to this wiki using your IP address have created ${max} accounts in the last ${secs >= 86400 ? `${secs / 86400} day${secs === 86400 ? '' : 's'}` : `${secs} seconds`}, which is the maximum allowed. Please try again later.`,
+    );
+    view.status = 429;
+    return view;
+  }
 
   const now = nowIso();
   const isFirst = (await countUsers(ctx.db)) === 0;
@@ -342,6 +357,42 @@ const editWatchlist: Handler = async (ctx, sub) => {
       ? `<p>Your watchlist has ${watched.length} title${watched.length === 1 ? '' : 's'}, not counting talk pages. To remove a title, check the box next to it and click "Remove titles".</p>`
       : '<p>Your watchlist is empty.</p>'),
   });
+};
+
+/** Special:AbuseLog: actions refused by rate limits, spam filters and CAPTCHAs. */
+const abuseLog: Handler = async (ctx) => {
+  if (!can(ctx.user, 'abuselog')) return errorView('Permission error', 'You do not have permission to view the abuse log.', 403, specialPage('AbuseLog'));
+  const userParam = (ctx.param('wpSearchUser') ?? '').trim();
+  const before = Number(ctx.param('offset')) || undefined;
+  const limit = 50;
+  const rows = await getAbuseLog(ctx.db, { user: userParam ? (isIPAddress(userParam) ? userParam : normalizeUserName(userParam) ?? userParam) : undefined, limit: limit + 1, before });
+  const filters: Record<string, string> = {
+    ratelimit: 'a rate limit',
+    spamblacklist: 'the spam blacklist',
+    spamregex: 'the spam filter',
+    captcha: 'the CAPTCHA',
+  };
+  const items = rows.slice(0, limit).map((r) => {
+    const t = Title.make(r.afl_namespace, r.afl_title);
+    const who = userToolLinks(r.afl_user_text, !r.afl_user) + (r.afl_user ? ` <span class="mw-abuselog-ip">(${escapeHtml(r.afl_ip)})</span>` : '');
+    return (
+      `${escapeHtml(formatTime(r.afl_timestamp))}: ${who} triggered ${escapeHtml(filters[r.afl_filter] ?? r.afl_filter)}, performing the action "${escapeHtml(r.afl_action)}" on ${t.isSpecial ? escapeHtml(t.prefixedText) : link(t)}.` +
+      (r.afl_detail ? ` <span class="mw-abuselog-details">Details: <code>${escapeHtml(r.afl_detail)}</code></span>` : '') +
+      ' Action taken: Disallow.'
+    );
+  });
+  return {
+    kind: 'list',
+    heading: 'Abuse log',
+    title: specialPage('AbuseLog'),
+    action: 'special',
+    noindex: true,
+    intro: '<p>Saves, moves and account creations that were refused by a rate limit, the spam blacklist, the spam filter or a CAPTCHA. Entries are kept for 90 days.</p>',
+    items,
+    empty: 'No matching items in the abuse log.',
+    form: { method: 'get', action: specialPage('AbuseLog').url(), submit: 'Search', inline: true, fields: [{ type: 'text', name: 'wpSearchUser', label: 'User', value: userParam }] },
+    next: rows.length > limit ? { href: specialPage('AbuseLog').url({ wpSearchUser: userParam, offset: rows[limit - 1].afl_id }), label: 'Older entries' } : null,
+  };
 };
 
 /** "rollback" links for the contributions that are still the latest revision of their page. */
@@ -947,6 +998,7 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'RecentChanges', heading: 'Recent changes', group: 'Recent changes and logs', handler: recentChanges },
   { name: 'Watchlist', heading: 'Watchlist', group: 'Recent changes and logs', handler: watchlist, restricted: (c) => !c.user.isAnon },
   { name: 'EditWatchlist', heading: 'Edit watchlist', group: 'Recent changes and logs', handler: editWatchlist, restricted: (c) => !c.user.isAnon },
+  { name: 'AbuseLog', heading: 'Abuse log', group: 'Recent changes and logs', handler: abuseLog, restricted: (c) => can(c.user, 'abuselog') },
   { name: 'Log', heading: 'Logs', group: 'Recent changes and logs', handler: logPage },
   { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
   { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },

@@ -68,6 +68,8 @@ export interface EditView extends ViewBase {
   diff?: DiffRow[];
   conflict?: { yourText: string };
   isNew: boolean;
+  /** Turnstile widget HTML when the save needs a CAPTCHA. */
+  captchaHtml?: string;
   /** "Watch this page" checkbox state; undefined for anonymous users. */
   watchThis?: boolean;
   oldid?: number;

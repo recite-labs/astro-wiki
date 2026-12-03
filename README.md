@@ -110,7 +110,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Watchlist, EditWatchlist, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
+RecentChanges, Watchlist, EditWatchlist, AbuseLog, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
 UserRights, Block, Unblock, BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -172,10 +172,33 @@ namespace name, group permissions, autoconfirm thresholds, sidebar, interwiki pr
 policy. Anonymous editing is off by default. Set `'*': { edit: true, createpage: true, createtalk: true }`
 to turn it on.
 
+### Spam protection
+
+- **Rate limits** (`rateLimits` in `config.ts`, like `$wgRateLimits`) cap edits, moves, rollbacks,
+  purges and account creations. The limits can apply per IP address, to new accounts, or per
+  account and group. The defaults are MediaWiki's: for example, 8 edits a minute for logged-out
+  users and new accounts, and 6 new accounts a day per IP. Sysops are exempt (`noratelimit`).
+  Counts are kept in D1.
+- **Spam blacklist:** an edit is refused if it adds an external link whose host name matches a
+  regex in `spamBlacklist` or on the page MediaWiki:Spam-blacklist (one per line, `#` for
+  comments). `spamRegex` (`$wgSpamRegex`) is matched against the whole text.
+- **CAPTCHA:** to use Cloudflare Turnstile, set its keys and the wiki will ask for it when someone
+  creates an account or adds external links. Autoconfirmed users and sysops are not asked
+  (`skipcaptcha`).
+
+  ```bash
+  npx wrangler secret put TURNSTILE_SECRET_KEY
+  ```
+
+  Then add `"vars": { "TURNSTILE_SITE_KEY": "…" }` to `wrangler.jsonc`. The widget needs
+  JavaScript. Without the keys, no CAPTCHA is shown.
+- **Special:AbuseLog** (sysops) lists every refused action for 90 days: user, IP, the filter that
+  triggered and what matched.
+
 ## Tests
 
 ```bash
-npm test                    # parser, templates, sanitizer, sections, titles, search (Vitest)
+npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters (Vitest)
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
 ```
@@ -197,6 +220,7 @@ The end-to-end suite covers:
 - undo and rollback
 - moving (with talk page, over a redirect, delete-and-move), deleting and undeleting
 - full-text search: stemming, highlighting, `intitle:`, namespaces, paging and deleted pages
+- anti-spam: the link blacklist, the new-account edit rate limit and the abuse log
 - watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
 - login throttling, logging out and logging back in
 
@@ -212,6 +236,7 @@ src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollba
 src/wiki/pageops.ts       move, delete and undelete
 src/wiki/watchlist.ts     watchlist storage and notifications
 src/wiki/search.ts        full-text index (FTS5), query parsing and ranked results
+src/wiki/antispam.ts      rate limits, spam blacklist, Turnstile CAPTCHA, abuse log (pure parts in spam.ts)
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries

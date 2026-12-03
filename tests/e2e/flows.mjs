@@ -651,6 +651,42 @@ await step('full-text search: stemming, highlights, intitle:, namespaces, paging
   assert.equal(await hits.count(), 2);
 });
 
+await step('anti-spam: blacklisted links, newbie rate limit and the abuse log', async () => {
+  const ctxC = await browser.newContext();
+  const c = await ctxC.newPage();
+  const carol = `Carol${run}`;
+  await signup(c, carol);
+  const spamPage = `Spam test ${run}`;
+  const domain = `spam-site-${run}.example`;
+  // A link that was there before it was blacklisted doesn't block later edits.
+  await edit(a, spamPage, `Old link: [http://www.${domain}/old old].`);
+  await edit(a, 'MediaWiki:Spam-blacklist', `# Blocked domains\nspam-site-${run}\\.example\n`);
+  await edit(c, `Spam attempt ${run}`, `Buy now: [https://shop.${domain}/buy cheap]`);
+  assert.match(await c.textContent('#bodyContent'), /blocked by the spam filter/);
+  assert.match(await c.textContent('#bodyContent'), new RegExp(`shop\\.${domain}`));
+  assert.match(await c.inputValue('#wpTextbox1'), /Buy now/);
+  await edit(c, spamPage, `Old link: [http://www.${domain}/old old]. Carol was here.`);
+  assert.match(await (await a.request.get(`${BASE}/w/index.php?title=${encodeURIComponent(spamPage)}&action=raw`)).text(), /Carol was here/);
+  // New accounts may save 8 edits a minute; the blocked save above didn't count.
+  let refusedAt = 0;
+  for (let i = 1; i <= 9 && !refusedAt; i++) {
+    await c.goto(`${BASE}/w/index.php?title=${encodeURIComponent(`Rate ${run}`)}&action=edit`);
+    await c.fill('#wpTextbox1', `Edit number ${i}`);
+    const [resp] = await Promise.all([c.waitForResponse((r) => r.request().method() === 'POST'), c.click('button[name=wpSave]')]);
+    if (resp.status() === 429) refusedAt = i;
+  }
+  assert.equal(refusedAt, 8);
+  assert.match(await c.textContent('#bodyContent'), /limited from performing this action too many times/);
+  // Sysops see the refusals in Special:AbuseLog; others can't.
+  await a.goto(`${BASE}/wiki/Special:AbuseLog?wpSearchUser=${encodeURIComponent(carol)}`);
+  const log = await a.textContent('.special-list');
+  assert.match(log, /triggered the spam blacklist, performing the action "edit"/);
+  assert.match(log, /triggered a rate limit, performing the action "edit"/);
+  await c.goto(`${BASE}/wiki/Special:AbuseLog`);
+  assert.match(await c.textContent('#bodyContent'), /do not have permission/);
+  await ctxC.close();
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

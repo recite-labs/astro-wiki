@@ -21,6 +21,7 @@ import { formatTime, nowIso } from './time';
 import { NS, Title } from './title';
 import { can, editPermissionErrors, rightForLevel } from './user';
 import { copyWatchersStatements, notifyWatchersStatement } from './watchlist';
+import { pingLimiter, RATE_LIMIT_MESSAGE } from './antispam';
 import { errorView, type FormField, type FormView, type View } from './views';
 
 const PAGE_GUARD = 'EXISTS (SELECT 1 FROM page WHERE page_id = ? AND page_latest = ?)';
@@ -350,6 +351,7 @@ export async function movePageSpecial(ctx: Ctx, sub: string): Promise<View | Res
       const check = await checkMove(ctx, from, page, to, deleteAndMove);
       needsDelete = check.needsDelete;
       errors.push(...check.errors);
+      if (!errors.length && (await pingLimiter(ctx, 'move', from))) errors.push(RATE_LIMIT_MESSAGE);
       if (!errors.length) {
         const ok = await moveOne(ctx, from, to, page, { reason, redirect: leaveRedirect, over: check.over, overIsRedirect: check.overIsRedirect });
         if (!ok) errors.push('Someone else changed one of the pages while you were moving it. Please try again.');

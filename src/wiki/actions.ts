@@ -11,6 +11,8 @@ import { categoryInfo, categoryListing } from './category';
 import { diffRows, merge3 } from './diff';
 import { linkDataFromParse, linksUpdateStatements } from './links';
 import { searchIndexStatements } from './search';
+import { captchaHtml, captchaSiteKey, checkSpam, logAbuse, needsCaptcha, pingLimiter, RATE_LIMIT_MESSAGE, verifyCaptcha } from './antispam';
+import { addedLinks } from './spam';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
 import { deletedNotice } from './pageops';
@@ -415,6 +417,31 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
   if (!finalSummary && !page) finalSummary = autoSummaryForNew(fullText);
   if (!finalSummary && page && !fullText.trim()) finalSummary = 'Blanked the page';
 
+  // Anti-spam: blacklisted links, CAPTCHA for new external links, then rate limits.
+  const spam = await checkSpam(ctx, 'edit', title, current, fullText);
+  if (spam) {
+    view.notices.push(
+      `<strong>The text you wanted to publish was blocked by the spam filter.</strong> This is probably caused by a link to a blacklisted external site. The following text is what triggered our spam filter: <code>${escapeHtml(spam)}</code>`,
+    );
+    view.status = 403;
+    return view;
+  }
+  if (addedLinks(current, fullText).length && needsCaptcha(ctx, 'addUrl')) {
+    const solved = ctx.param('cf-turnstile-response') !== null && (await verifyCaptcha(ctx));
+    if (!solved) {
+      if (ctx.param('cf-turnstile-response') !== null) await logAbuse(ctx, 'edit', title, 'captcha', 'failed');
+      view.notices.push('Your edit includes new external links. To help protect against automated spam, please complete the check below and publish again.');
+      view.captchaHtml = captchaHtml(captchaSiteKey()!);
+      view.status = 400;
+      return view;
+    }
+  }
+  if (await pingLimiter(ctx, 'edit', title)) {
+    view.notices.push(RATE_LIMIT_MESSAGE);
+    view.status = 429;
+    return view;
+  }
+
   const actorId = await getOrCreateActor(db, ctx.user.isAnon ? null : ctx.user.id, ctx.user.name);
   const result = await saveRevision(db, {
     title,
@@ -556,6 +583,7 @@ export async function rollbackAction(ctx: Ctx, title: Title): Promise<View | Res
 
   const blockErrors = await editPermissionErrors(db, ctx.user, title, page);
   if (blockErrors.length) return errorView('Permission error', blockErrors.map((e) => escapeHtml(e.message)).join('<br>'), 403, title);
+  if (await pingLimiter(ctx, 'rollback', title)) return errorView('Action throttled', RATE_LIMIT_MESSAGE, 429, title);
 
   const target = await db
     .prepare(
@@ -595,6 +623,7 @@ export async function purgeAction(ctx: Ctx, title: Title): Promise<View | Respon
   const page = await getPage(ctx.db, title);
   if (!page) return errorView('No such page', 'There is no page with this title to purge.', 404, title);
   if (ctx.isPost && ctx.tokenOk()) {
+    if (await pingLimiter(ctx, 'purge', title)) return errorView('Action throttled', RATE_LIMIT_MESSAGE, 429, title);
     await purgeParserCache(ctx.db, page.page_id);
     return ctx.redirect(title.url(), 303);
   }
