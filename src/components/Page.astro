@@ -74,6 +74,8 @@ if (title && !title.isSpecial) {
     viewTabs.push({ id: 'ca-addsection', label: 'Add topic', href: title.url({ action: 'edit', section: 'new' }), selected: view.kind === 'edit' && view.section === 'new' });
   }
   if (exists) viewTabs.push({ id: 'ca-history', label: 'View history', href: title.url({ action: 'history' }), selected: view.action === 'history' });
+  if (exists && can(user, 'delete')) viewTabs.push({ id: 'ca-delete', label: 'Delete', href: title.url({ action: 'delete' }), selected: view.action === 'delete' });
+  if (exists && can(user, 'move')) viewTabs.push({ id: 'ca-move', label: 'Move', href: specialPage('MovePage', title.prefixedText).url() });
   if (can(user, 'protect')) {
     viewTabs.push({ id: 'ca-protect', label: view.kind === 'article' && view.protectedLevel ? 'Change protection' : 'Protect', href: title.url({ action: 'protect' }), selected: view.action === 'protect' });
   }

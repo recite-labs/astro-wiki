@@ -19,6 +19,7 @@ const levelLabel = PROTECTION_LEVELS.find(([l]) => l === view.currentLevel)?.[1]
   ) : (
     <>This page is not currently protected.</>
   )}
+  {view.currentMoveLevel && view.currentMoveLevel !== view.currentLevel && <> Move protection: <b>{PROTECTION_LEVELS.find(([l]) => l === view.currentMoveLevel)?.[1]}</b>.</>}
 </p>
 {view.pageExists === false && <Message>This page does not exist. Protecting it will stop it from being created.</Message>}
 {canProtect && (
@@ -30,6 +31,13 @@ const levelLabel = PROTECTION_LEVELS.find(([l]) => l === view.currentLevel)?.[1]
           <Toggle type="radio" id={`lvl-${value || 'all'}`} name="mwProtect-level-edit" value={value} label={label} checked={value === view.currentLevel} />
         ))}
       </Field>
+      {view.pageExists !== false && (
+        <Field label="Move" group>
+          {PROTECTION_LEVELS.map(([value, label]) => (
+            <Toggle type="radio" id={`mlvl-${value || 'all'}`} name="mwProtect-level-move" value={value} label={label} checked={value === view.currentMoveLevel} />
+          ))}
+        </Field>
+      )}
       <Field label="Expires" for="mwProtect-expiry">
         <select id="mwProtect-expiry" name="mwProtect-expiry" class="cdx-select">
           {EXPIRY_OPTIONS.map(([v, l]) => <option value={v}>{l}</option>)}

@@ -81,8 +81,17 @@ export function logLineHtml(r: LogRow): string {
     case 'block/block': action = `blocked ${page} with an expiration time of ${escapeHtml(params.expiry === 'infinite' ? 'infinite' : formatTime(params.expiry))}`; break;
     case 'block/unblock': action = `unblocked ${page}`; break;
     case 'protect/protect':
-    case 'protect/modify': action = `${r.log_action === 'modify' ? 'changed protection settings for' : 'protected'} ${page} [${params.create ? 'create' : 'edit'}=${escapeHtml(params.level)}] (${params.expiry ? 'expires ' + escapeHtml(formatTime(params.expiry)) : 'indefinite'})`; break;
+    case 'protect/modify': action = `${r.log_action === 'modify' ? 'changed protection settings for' : 'protected'} ${page} [${params.create ? 'create' : 'edit'}=${escapeHtml(params.level)}]${params.move ? ` [move=${escapeHtml(params.move)}]` : ''} (${params.expiry ? 'expires ' + escapeHtml(formatTime(params.expiry)) : 'indefinite'})`; break;
     case 'protect/unprotect': action = `removed protection from ${page}`; break;
+    case 'move/move':
+    case 'move/move_redir': {
+      const target = Title.newFromText(params.target ?? '');
+      action = `moved page ${page} to ${target ? link(target) : escapeHtml(params.target ?? '')}${r.log_action === 'move_redir' ? ' over redirect' : ''}${params.noredir ? ' without leaving a redirect' : ''}`;
+      break;
+    }
+    case 'delete/delete': action = `deleted page ${page}`; break;
+    case 'delete/delete_redir': action = `deleted redirect ${page} by overwriting`; break;
+    case 'delete/restore': action = `restored page ${page}${params.count ? ` (${params.count} revision${params.count === 1 ? '' : 's'})` : ''}`; break;
     default: action = `${escapeHtml(r.log_type)}/${escapeHtml(r.log_action)} ${page}`;
   }
   const comment = r.log_comment ? ` <span class="comment">(${formatComment(r.log_comment)})</span>` : '';

@@ -8,7 +8,7 @@ import type { Heading } from './parser';
 import type { PermissionError } from './user';
 import type { Title } from './title';
 
-export type Action = 'view' | 'edit' | 'history' | 'protect' | 'special' | 'other';
+export type Action = 'view' | 'edit' | 'history' | 'protect' | 'delete' | 'special' | 'other';
 
 export interface ViewBase {
   /** Page heading (plain text). */
@@ -45,6 +45,8 @@ export interface MissingView extends ViewBase {
   canCreate: boolean;
   protectedLevel: string | null;
   categoryListing?: string;
+  /** "This page has been deleted" notice with the deletion log (HTML). */
+  deletedNotice?: string;
 }
 
 export interface EditView extends ViewBase {
@@ -99,6 +101,8 @@ export interface ProtectView extends ViewBase {
   kind: 'protect';
   currentLevel: string;
   currentExpiry: string | null;
+  /** Move protection level ('' = same as edit or none). */
+  currentMoveLevel: string;
   notices: string[];
   logHtml: string;
 }

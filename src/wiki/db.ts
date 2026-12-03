@@ -198,13 +198,15 @@ export async function saveRevision(
     if (page && page.page_latest === opts.baseRevId && base?.rev_sha1 === sha1) return { status: 'nochange' };
   }
 
+  // Only a new page gets a page row: saving on top of a revision of a page that has since been
+  // deleted must fail as a conflict, not recreate an empty page.
   const results = await db.batch([
     db
       .prepare(
         `INSERT INTO page (page_namespace, page_title, page_is_redirect, page_is_new, page_latest, page_touched, page_len)
-         VALUES (?, ?, 0, 1, 0, ?, 0) ON CONFLICT (page_namespace, page_title) DO NOTHING`,
+         SELECT ?, ?, 0, 1, 0, ?, 0 WHERE ? = 0 ON CONFLICT (page_namespace, page_title) DO NOTHING`,
       )
-      .bind(title.ns, title.dbKey, now),
+      .bind(title.ns, title.dbKey, now, opts.baseRevId),
     db
       .prepare(
         `INSERT INTO revision (rev_page, rev_actor, rev_timestamp, rev_comment, rev_minor_edit, rev_len, rev_parent_id, rev_sha1, rev_content)
@@ -388,12 +390,13 @@ export interface LogRow {
   actor_user: number | null;
 }
 
-export async function getLogs(db: DB, opts: { type?: string; performer?: number; title?: Title; limit: number; before?: number }): Promise<LogRow[]> {
+export async function getLogs(db: DB, opts: { type?: string | string[]; performer?: number; title?: Title; limit: number; before?: number }): Promise<LogRow[]> {
   const where: string[] = ['1 = 1'];
   const params: unknown[] = [];
-  if (opts.type) {
-    where.push('log_type = ?');
-    params.push(opts.type);
+  const types = typeof opts.type === 'string' ? [opts.type] : opts.type ?? [];
+  if (types.length) {
+    where.push(`log_type IN (${types.map(() => '?').join(', ')})`);
+    params.push(...types);
   }
   if (opts.performer) {
     where.push('log_actor = ?');
@@ -423,6 +426,16 @@ export async function getLogs(db: DB, opts: { type?: string; performer?: number;
 export interface Restriction {
   level: string;
   expiry: string | null;
+}
+
+/** Protection of an existing page for one action ('edit' or 'move'). */
+export async function getRestriction(db: DB, pageId: number, type: 'edit' | 'move'): Promise<Restriction | null> {
+  return (
+    (await db
+      .prepare(`SELECT pr_level AS level, pr_expiry AS expiry FROM page_restrictions WHERE pr_page = ? AND pr_type = ? AND (pr_expiry IS NULL OR pr_expiry > ?)`)
+      .bind(pageId, type, nowIso())
+      .first<Restriction>()) ?? null
+  );
 }
 
 /** Current edit protection for a title (existing page or protected missing title). */
@@ -492,5 +505,80 @@ export async function listBlocks(db: DB, limit: number): Promise<BlockRow[]> {
     )
     .bind(nowIso(), limit)
     .all<BlockRow>();
+  return results;
+}
+
+
+// ---- Guards ---------------------------------------------------------------------------------
+
+/**
+ * A statement that makes a D1 batch fail (and so roll back entirely) unless `condition` holds
+ * when the batch runs. json() of an invalid string raises an error, which is the only way to abort
+ * from plain SQL outside a trigger.
+ */
+export function assertStatement(db: DB, condition: string, ...binds: unknown[]): D1PreparedStatement {
+  return db.prepare(`SELECT json(CASE WHEN ${condition} THEN '1' ELSE 'guard failed' END)`).bind(...binds);
+}
+
+export function isAssertFailure(e: unknown): boolean {
+  return /malformed JSON/i.test(String((e as Error)?.message ?? e));
+}
+
+// ---- Archive (deleted revisions) ------------------------------------------------------------
+
+export interface ArchiveRow {
+  ar_rev_id: number;
+  ar_page_id: number;
+  ar_actor: number;
+  ar_timestamp: string;
+  ar_comment: string;
+  ar_minor_edit: number;
+  ar_len: number;
+  ar_parent_id: number;
+  ar_content?: string;
+  actor_name: string;
+  actor_user: number | null;
+}
+
+export async function countArchived(db: DB, title: Title): Promise<number> {
+  if (!title.canExist) return 0;
+  const row = await db
+    .prepare('SELECT count(*) AS n FROM archive WHERE ar_namespace = ? AND ar_title = ?')
+    .bind(title.ns, title.dbKey)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export async function getArchivedRevisions(db: DB, title: Title, limit = 500): Promise<ArchiveRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT ar_rev_id, ar_page_id, ar_actor, ar_timestamp, ar_comment, ar_minor_edit, ar_len, ar_parent_id, actor_name, actor_user
+       FROM archive JOIN actor ON actor_id = ar_actor WHERE ar_namespace = ? AND ar_title = ? ORDER BY ar_rev_id DESC LIMIT ?`,
+    )
+    .bind(title.ns, title.dbKey, limit)
+    .all<ArchiveRow>();
+  return results;
+}
+
+export async function getArchivedRevision(db: DB, title: Title, revId: number): Promise<ArchiveRow | null> {
+  return db
+    .prepare(
+      `SELECT archive.*, actor_name, actor_user FROM archive JOIN actor ON actor_id = ar_actor
+       WHERE ar_namespace = ? AND ar_title = ? AND ar_rev_id = ?`,
+    )
+    .bind(title.ns, title.dbKey, revId)
+    .first<ArchiveRow>();
+}
+
+/** Titles with deleted revisions (Special:Undelete), optionally starting with `prefix`. */
+export async function listArchivedTitles(db: DB, prefix: string, limit: number) {
+  const like = prefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const { results } = await db
+    .prepare(
+      `SELECT ar_namespace, ar_title, count(*) AS n FROM archive WHERE ar_title LIKE ? ESCAPE '\\'
+       GROUP BY ar_namespace, ar_title ORDER BY ar_namespace, ar_title LIMIT ?`,
+    )
+    .bind(like, limit)
+    .all<{ ar_namespace: number; ar_title: string; n: number }>();
   return results;
 }

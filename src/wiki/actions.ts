@@ -5,13 +5,14 @@ import { config } from './config';
 import type { Ctx } from './context';
 import {
   byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage, getPageById,
-  getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
+  getPageTexts, getRestriction, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
 import { categoryInfo, categoryListing } from './category';
 import { diffRows, merge3 } from './diff';
 import { linkDataFromParse, linksUpdateStatements } from './links';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
+import { deletedNotice } from './pageops';
 import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform, type ParseOutput } from './parser';
 import { preprocess, substituteTemplates } from './preprocessor';
@@ -114,6 +115,7 @@ export async function viewAction(ctx: Ctx, title: Title): Promise<View | Respons
       canCreate: errors.length === 0,
       protectedLevel: restriction?.level ?? null,
       categoryListing: title.ns === NS.CATEGORY ? await categoryListing(ctx, title) : undefined,
+      deletedNotice: (await deletedNotice(ctx, title, false)) || undefined,
       ...tabs,
     };
   }
@@ -303,6 +305,10 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
       base.summary = `/* ${sectionHeading(latest?.rev_content ?? '', Number(section)) ?? ''} */ `;
     }
     if (!page && title.ns === NS.MEDIAWIKI) text = '';
+    if (!page) {
+      const notice = await deletedNotice(ctx, title, true);
+      if (notice) base.notices.push(notice);
+    }
     // "Templates used on this page", like MediaWiki's edit form.
     const used = text.includes('{{')
       ? (await preprocess(text, {
@@ -415,6 +421,21 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
 
   if (result.status === 'conflict') {
     const fresh = await getPage(db, title);
+    if (!fresh && effectiveBase) {
+      // The page was deleted while the user was editing: keep their text, saving now recreates it.
+      return {
+        ...view,
+        baseRevId: 0,
+        isNew: true,
+        section: '',
+        text: fullText,
+        notices: [
+          '<strong>Warning: This page has been deleted since you started editing it.</strong> Check the deletion log to see why. If you publish your text, the page will be created again.',
+          await deletedNotice(ctx, title, false),
+        ].filter(Boolean),
+        status: 409,
+      };
+    }
     const freshRev = fresh ? await getRevision(db, fresh.page_latest) : null;
     const freshText = freshRev?.rev_content ?? '';
     return {
@@ -680,6 +701,7 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
   const page = await getPage(db, title);
   const tabs = await tabState(ctx, title);
   const current = await getEditRestriction(db, title, page);
+  const currentMove = page ? await getRestriction(db, page.page_id, 'move') : null;
   const view: ProtectView = {
     kind: 'protect',
     heading: title.prefixedText,
@@ -688,6 +710,7 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
     action: 'protect',
     currentLevel: current?.level ?? '',
     currentExpiry: current?.expiry ?? null,
+    currentMoveLevel: currentMove?.level ?? current?.level ?? '',
     notices: [],
     logHtml: logListHtml(await getLogs(db, { type: 'protect', title, limit: 10 })),
     noindex: true,
@@ -701,7 +724,9 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
     return view;
   }
   const level = ctx.param('mwProtect-level-edit') ?? '';
-  if (!PROTECTION_LEVELS.some(([l]) => l === level)) {
+  // Move protection defaults to the edit level, like MediaWiki's chained protection form.
+  const moveLevel = page ? ctx.param('mwProtect-level-move') ?? level : '';
+  if (!PROTECTION_LEVELS.some(([l]) => l === level) || !PROTECTION_LEVELS.some(([l]) => l === moveLevel)) {
     view.notices.push('Invalid protection level.');
     return view;
   }
@@ -721,6 +746,12 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
                       ON CONFLICT (pr_page, pr_type) DO UPDATE SET pr_level = excluded.pr_level, pr_expiry = excluded.pr_expiry`)
             .bind(page.page_id, level, expiry)
         : db.prepare(`DELETE FROM page_restrictions WHERE pr_page = ? AND pr_type = 'edit'`).bind(page.page_id),
+      moveLevel
+        ? db
+            .prepare(`INSERT INTO page_restrictions (pr_page, pr_type, pr_level, pr_expiry) VALUES (?, 'move', ?, ?)
+                      ON CONFLICT (pr_page, pr_type) DO UPDATE SET pr_level = excluded.pr_level, pr_expiry = excluded.pr_expiry`)
+            .bind(page.page_id, moveLevel, expiry)
+        : db.prepare(`DELETE FROM page_restrictions WHERE pr_page = ? AND pr_type = 'move'`).bind(page.page_id),
     );
   } else {
     statements.push(
@@ -735,11 +766,11 @@ export async function protectAction(ctx: Ctx, title: Title): Promise<View | Resp
   statements.push(
     logStatement(db, {
       type: 'protect',
-      action: level ? (current ? 'modify' : 'protect') : 'unprotect',
+      action: level || moveLevel ? (current || currentMove ? 'modify' : 'protect') : 'unprotect',
       actorId,
       title,
       comment: reason,
-      params: { level, expiry, create: !page },
+      params: { level, expiry, create: !page, move: moveLevel !== level ? moveLevel : undefined },
     }),
   );
   await db.batch(statements);

@@ -45,7 +45,15 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   latest edits in one click from history, diffs and contributions.
 - History with "compare selected revisions", MediaWiki-style two-column diffs with word-level
   highlighting, old revisions, and `action=raw`.
-- MediaWiki URLs: `/wiki/Title` and `/w/index.php?title=…&action=edit|history|raw|protect`, plus
+- Moving pages (Special:MovePage, `action=move`) keeps the page's history and adds a null revision.
+  It can move the talk page too and leave a redirect behind; only sysops can choose not to. A page
+  can be moved over a one-revision redirect back to it, and sysops can "delete and move" over an
+  existing page. Move protection is set separately from edit protection.
+- Deleting pages (sysop, `action=delete`) moves their revisions to an `archive` table, with an
+  automatic reason like MediaWiki's. Special:Undelete restores all or some of them with their
+  original revision IDs. A deleted title shows the deletion log, and an edit started before the
+  deletion warns instead of recreating the page silently.
+- MediaWiki URLs: `/wiki/Title` and `/w/index.php?title=…&action=edit|history|raw|protect|delete|move`, plus
   `&diff=…&oldid=…`.
 
 **Link tables**
@@ -79,8 +87,8 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Contributions, AllPages, Categories, WhatLinksHere, Search, Random, ListUsers, UserRights, Block, Unblock,
-BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
+RecentChanges, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Search, Random, ListUsers,
+UserRights, Block, Unblock, BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
 
@@ -97,7 +105,7 @@ design system:
 
 ### Not implemented yet
 
-Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, page move and delete,
+Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, moving subpages,
 watchlists, preferences, email and the MediaWiki API (`api.php`).
 
 ## Run locally
@@ -163,6 +171,8 @@ The end-to-end suite covers:
 - link tables: WhatLinksHere, wanted pages and categories, RefreshLinks
 - the parser cache and its invalidation
 - category listings, sort keys and hidden categories
+- undo and rollback
+- moving (with talk page, over a redirect, delete-and-move), deleting and undeleting
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -173,7 +183,8 @@ src/wiki/config.ts        LocalSettings equivalent
 src/wiki/preprocessor.ts  templates, parameters, parser functions, subst
 src/wiki/parser.ts        wikitext → HTML
 src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
-src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect
+src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollback, purge
+src/wiki/pageops.ts       move, delete and undelete
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
 src/wiki/db.ts            D1 queries

@@ -13,6 +13,7 @@ import { escapeAttr, escapeHtml } from './html';
 import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
+import { movePageSpecial, undeleteSpecial } from './pageops';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
 import { can } from './user';
@@ -572,6 +573,8 @@ const blockList: Handler = async (ctx) => {
 const LOG_TYPES: [string, string][] = [
   ['', 'All public logs'],
   ['block', 'Block log'],
+  ['delete', 'Deletion log'],
+  ['move', 'Move log'],
   ['newusers', 'User creation log'],
   ['protect', 'Protection log'],
   ['rights', 'User rights log'],
@@ -841,6 +844,8 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'WantedCategories', heading: 'Wanted categories', group: 'Maintenance reports', handler: wantedPage('categories', 'WantedCategories', 'Wanted categories', 'member') },
   { name: 'UncategorizedPages', heading: 'Uncategorized pages', group: 'Maintenance reports', handler: lonelyPage('uncategorized', 'UncategorizedPages', 'Uncategorized pages', 'The following pages are not in any category.') },
   { name: 'DeadendPages', heading: 'Dead-end pages', group: 'Maintenance reports', handler: lonelyPage('deadend', 'DeadendPages', 'Dead-end pages', 'The following pages do not link to other pages in this wiki.') },
+  { name: 'MovePage', heading: 'Move page', group: 'Page tools', handler: movePageSpecial, restricted: (c) => can(c.user, 'move') },
+  { name: 'Undelete', heading: 'Undelete pages', group: 'Page tools', handler: undeleteSpecial, restricted: (c) => can(c.user, 'undelete') },
   { name: 'RefreshLinks', heading: 'Refresh links', group: 'Wiki data and tools', handler: refreshLinks, restricted: (c) => can(c.user, 'refreshlinks') },
   { name: 'Random', heading: 'Random page', group: 'Lists of pages', handler: randomPage },
   { name: 'Search', heading: 'Search', group: 'Lists of pages', handler: search },
@@ -866,6 +871,7 @@ const ALIASES: Record<string, string> = {
   ipblocklist: 'BlockList',
   listusers: 'ListUsers',
   randompage: 'Random',
+  movepage: 'MovePage',
 };
 
 export function findSpecialPage(name: string): SpecialPage | undefined {

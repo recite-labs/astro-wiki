@@ -1,12 +1,13 @@
 /**
  * Request routing, like MediaWiki's index.php / ActionFactory.
  *   /wiki/Title                          → view
- *   /w/index.php?title=Title&action=X    → edit, submit, history, raw, protect
+ *   /w/index.php?title=Title&action=X    → edit, submit, history, raw, protect, delete, move, …
  *   /w/index.php?title=Title&diff=N      → diff
  */
 import type { AstroGlobal } from 'astro';
 import { diffAction, editAction, historyAction, protectAction, purgeAction, rawAction, rollbackAction, viewAction } from './actions';
 import { config } from './config';
+import { deleteAction, moveAction } from './pageops';
 import { makeContext, type Ctx } from './context';
 import { escapeHtml } from './html';
 import { isPublicSpecial, runSpecialPage } from './specials';
@@ -57,6 +58,10 @@ async function route(ctx: Ctx, rawTitle: string | null): Promise<View | Response
       return rollbackAction(ctx, title);
     case 'purge':
       return purgeAction(ctx, title);
+    case 'delete':
+      return deleteAction(ctx, title);
+    case 'move':
+      return moveAction(ctx, title);
     case 'protect':
     case 'unprotect':
       return protectAction(ctx, title);

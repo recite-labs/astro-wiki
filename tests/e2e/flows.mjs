@@ -433,6 +433,106 @@ await step('undo an older edit (three-way merge) and rollback', async () => {
   assert.match(await a.textContent('#bodyContent'), /someone else has edited the page since/);
 });
 
+await step('move, delete and undelete pages', async () => {
+  const src = `Move source ${run}`;
+  const dst = `Move target ${run}`;
+  const blocker = `Move blocker ${run}`;
+  const linker = `Move linker ${run}`;
+  const url = (t, q = '') => `${BASE}/w/index.php?title=${encodeURIComponent(t)}${q}`;
+  const raw = async (t) => (await a.request.get(url(t, '&action=raw'))).text();
+  const move = async (from, to) => {
+    await a.goto(`${BASE}/wiki/Special:MovePage/${encodeURIComponent(from)}`);
+    await a.fill('input[name=wpNewTitle]', to);
+    await a.fill('textarea[name=wpReason]', 'better name');
+    await a.click('button.cdx-button--weight-primary');
+    await a.waitForLoadState();
+    return a.textContent('#bodyContent');
+  };
+  await edit(a, src, 'Original text');
+  await edit(a, src, 'Second revision');
+  await edit(a, `Talk:${src}`, 'Talk text');
+  await edit(a, linker, `See [[${src}]] and [[${dst}]].`);
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="${dst}"]`).count(), 1);
+  await edit(a, blocker, 'In the way');
+
+  // Anonymous users cannot move; the Move tab leads to Special:MovePage.
+  await anon.goto(`${BASE}/wiki/Special:MovePage/${encodeURIComponent(src)}`);
+  assert.match(await anon.textContent('#bodyContent'), /log in to move pages/);
+  await a.goto(url(src));
+  await a.click('#ca-move a');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#firstHeading'), new RegExp(`Move ${src}`));
+
+  // Move with the talk page; the old title becomes a redirect.
+  let text = await move(src, dst);
+  assert.match(text, new RegExp(`"${src}" has been moved to "${dst}". A redirect has been created.`));
+  assert.match(text, new RegExp(`"Talk:${src}" has been moved to "Talk:${dst}"`));
+  assert.equal(await raw(dst), 'Second revision');
+  assert.equal(await raw(`Talk:${dst}`), 'Talk text');
+  assert.equal(await raw(src), `#REDIRECT [[${dst}]]`);
+  await a.goto(`${BASE}/wiki/${encodeURIComponent(src.replace(/ /g, '_'))}`);
+  assert.equal(await a.textContent('#firstHeading'), dst);
+  await a.goto(url(dst, '&action=history'));
+  assert.equal(await a.locator('#pagehistory li').count(), 3);
+  assert.match(await a.textContent('#pagehistory li:first-child'), new RegExp(`moved page ${src} to ${dst}: better name`));
+  // Links to the new title turn blue.
+  await a.goto(url(linker));
+  assert.equal(await a.locator(`.mw-parser-output a.new[title^="${dst}"]`).count(), 0);
+  await a.goto(`${BASE}/wiki/Special:Log/move`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`moved page ${src} to ${dst}`));
+
+  // Moving back over the redirect is allowed; moving onto a real page needs "delete and move".
+  text = await move(dst, src);
+  assert.match(text, /has been moved to/);
+  assert.equal(await raw(src), 'Second revision');
+  text = await move(src, blocker);
+  assert.match(text, /already exists. Do you want to delete it/);
+  await a.check('input[name=wpDeleteAndMove]', { force: true });
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  text = await a.textContent('#bodyContent');
+  assert.match(text, new RegExp(`"${src}" has been moved to "${blocker}"`));
+  assert.equal(await raw(blocker), 'Second revision');
+
+  // Delete: automatic reason, then the page is gone and links to it are red again.
+  await b.goto(url(blocker, '&action=edit'));
+  await a.goto(url(blocker));
+  await a.click('#ca-delete a');
+  await a.waitForLoadState();
+  assert.match(await a.inputValue('input[name=wpReason]'), /content was: "Second revision"/);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`"${blocker}" has been deleted`));
+  const gone = await a.goto(url(blocker));
+  assert.equal(gone.status(), 404);
+  assert.match(await a.textContent('#bodyContent'), /This page has been deleted/);
+  // 5 revisions of the moved page (2 edits + 3 null revisions) and 1 of the page it replaced.
+  assert.match(await a.textContent('#bodyContent'), /View or undelete 6 deleted edits/);
+  await anon.goto(url(blocker));
+  assert.equal(await anon.locator('text=View or undelete').count(), 0);
+
+  // Saving an edit started before the deletion warns instead of silently recreating.
+  await b.fill('#wpTextbox1', 'Stale edit');
+  await b.click('button[name=wpSave]');
+  await b.waitForLoadState();
+  assert.match(await b.textContent('#bodyContent'), /deleted since you started editing/);
+  assert.equal(await b.inputValue('#wpTextbox1'), 'Stale edit');
+
+  // Undelete everything, with the original revision IDs.
+  await a.click('text=View or undelete 6 deleted edits');
+  await a.waitForLoadState();
+  assert.equal(await a.locator('.mw-undelete-revlist li').count(), 6);
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), /6 revisions have been restored/);
+  assert.equal(await raw(blocker), 'Second revision');
+  await a.goto(url(blocker, '&action=history'));
+  assert.equal(await a.locator('#pagehistory li').count(), 6);
+  await a.goto(`${BASE}/wiki/Special:Log/delete`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`restored page ${blocker} \\(6 revisions\\)`));
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`deleted page ${blocker}`));
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

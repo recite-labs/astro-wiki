@@ -16,7 +16,11 @@ export type Right =
   | 'block'
   | 'userrights'
   | 'refreshlinks' // run Special:RefreshLinks
-  | 'rollback'; // one-click revert of a user's latest edits
+  | 'rollback' // one-click revert of a user's latest edits
+  | 'move' // rename pages
+  | 'suppressredirect' // move without leaving a redirect behind
+  | 'delete' // delete pages (and see deleted history)
+  | 'undelete'; // restore deleted pages
 
 export const config = {
   /** $wgSitename */
@@ -38,9 +42,10 @@ export const config = {
    */
   groupPermissions: {
     '*': { read: true, createaccount: true },
-    user: { edit: true, createpage: true, createtalk: true, minoredit: true },
+    user: { edit: true, createpage: true, createtalk: true, minoredit: true, move: true },
     autoconfirmed: { editsemiprotected: true },
-    sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true, rollback: true },
+    sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true, rollback: true,
+      suppressredirect: true, delete: true, undelete: true },
     bureaucrat: { userrights: true },
   } as Record<string, Partial<Record<Right, boolean>>>,
 
