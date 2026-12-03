@@ -6,13 +6,13 @@ import { config } from './config';
 import type { Ctx } from './context';
 import {
   countUsers, getActiveBlock, getActorByName, getAllPages, getLogs, getOrCreateActor, getProtectedPages,
-  getRandomPage, getRecentChanges, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist, searchPages,
+  getRandomPage, getRecentChanges, type ChangeRow, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist, searchPages,
 } from './db';
 import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
 import { escapeAttr, escapeHtml } from './html';
 import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
-import { updatePageLinks } from './actions';
+import { rollbackCount, rollbackLink, updatePageLinks } from './actions';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
 import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
 import { can } from './user';
@@ -250,6 +250,16 @@ const recentChanges: Handler = async (ctx) => {
   };
 };
 
+/** "rollback" links for the contributions that are still the latest revision of their page. */
+async function contribRollbackLinks(ctx: Ctx, rows: ChangeRow[], name: string): Promise<Record<number, string>> {
+  const out: Record<number, string> = {};
+  for (const r of rows.filter((r) => r.rev_id === r.page_latest).slice(0, 50)) {
+    const info = await rollbackCount(ctx.db, r.rev_page);
+    if (info && info.name === name) out[r.rev_id] = rollbackLink(Title.make(r.page_namespace, r.page_title), info);
+  }
+  return out;
+}
+
 const contributions: Handler = async (ctx, sub) => {
   const target = (sub || ctx.param('target') || '').trim();
   const title = specialPage('Contributions', target || undefined);
@@ -280,6 +290,7 @@ const contributions: Handler = async (ctx, sub) => {
     targetExists: isAnon || !!user,
     nextOffset: rows.length > options.limit ? rows[options.limit - 1].rev_id : null,
     block,
+    rollback: can(ctx.user, 'rollback') ? await contribRollbackLinks(ctx, rows.slice(0, options.limit), name) : undefined,
     noindex: true,
   };
 };

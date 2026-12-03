@@ -30,6 +30,10 @@ const t = view.title!;
           <span class="history-size">({r.rev_len.toLocaleString('en-US')} bytes)</span>{' '}
           <span class={size.cls}>({size.text})</span>
           {r.rev_comment && <span class="comment">(<Fragment set:html={formatComment(r.rev_comment, t)} />)</span>}
+          {isCur && view.rollback && <Fragment set:html={' ' + view.rollback} />}
+          {view.canUndo && r.rev_parent_id ? (
+            <span class="mw-history-undo">{' '}(<a href={t.url({ action: 'edit', undoafter: r.rev_parent_id, undo: r.rev_id })}>undo</a>)</span>
+          ) : null}
         </li>
       );
     })}

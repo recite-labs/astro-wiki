@@ -8,7 +8,7 @@ import {
   getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
 import { categoryInfo, categoryListing } from './category';
-import { diffRows } from './diff';
+import { diffRows, merge3 } from './diff';
 import { linkDataFromParse, linksUpdateStatements } from './links';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
 import { logListHtml, userLinkHtml } from './format';
@@ -269,6 +269,31 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
         );
       }
     }
+    const undo = Number(ctx.param('undo')) || 0;
+    let undoDiff: ReturnType<typeof diffRows> | undefined;
+    if (undo && page && latest) {
+      // Undo: merge "revision `undo` → revision `undoafter`" into the current text (diff3).
+      const undoRev = await getRevision(db, undo);
+      const afterId = Number(ctx.param('undoafter')) || undoRev?.rev_parent_id || 0;
+      const afterRev = afterId ? await getRevision(db, afterId) : null;
+      const merged =
+        undoRev && afterRev && undoRev.rev_page === page.page_id && afterRev.rev_page === page.page_id && afterRev.rev_id < undoRev.rev_id
+          ? merge3(undoRev.rev_content ?? '', latest.rev_content ?? '', afterRev.rev_content ?? '')
+          : null;
+      if (merged === null || !undoRev) {
+        base.notices.push('The edit could not be undone due to conflicting intermediate edits.');
+      } else {
+        text = merged;
+        undoDiff = diffRows(latest.rev_content ?? '', merged);
+        const who = undoRev.actor_name;
+        const range = afterRev && afterRev.rev_id !== undoRev.rev_parent_id ? `revisions ${afterRev.rev_id + 1}–${undoRev.rev_id}` : `revision ${undoRev.rev_id}`;
+        base.summary = `Undo ${range} by [[Special:Contributions/${who}|${who}]] ([[User talk:${who}|talk]])`;
+        base.notices.push('The edit can be undone. Please check the comparison below to verify that this is what you want to do, and then publish the changes below to finish undoing the edit.');
+      }
+    }
+    if (undoDiff) {
+      return { ...base, text, baseRevId: page!.page_latest, diff: undoDiff };
+    }
     if (section === 'new') {
       text = '';
     } else if (section) {
@@ -428,6 +453,93 @@ function autoSummaryForNew(text: string): string {
   return `Created page with "${flat.length > 150 ? flat.slice(0, 150) + '…' : flat}"`;
 }
 
+// ---- rollback -------------------------------------------------------------------------------
+
+/** How many consecutive latest edits of a page are by the same actor (for "rollback N edits"). */
+export async function rollbackCount(db: Ctx['db'], pageId: number): Promise<{ name: string; count: number } | null> {
+  const { results } = await db
+    .prepare(
+      `SELECT actor_name, rev_actor FROM revision JOIN actor ON actor_id = rev_actor
+       WHERE rev_page = ? ORDER BY rev_id DESC LIMIT 11`,
+    )
+    .bind(pageId)
+    .all<{ actor_name: string; rev_actor: number }>();
+  if (results.length < 2) return null;
+  let count = 1;
+  while (count < results.length && results[count].rev_actor === results[0].rev_actor) count++;
+  // Every revision is by the same person: there is nothing to roll back to.
+  if (count === results.length && results.length < 11) return null;
+  return { name: results[0].actor_name, count };
+}
+
+/** "rollback N edits" link HTML, or '' if the user can't roll back this page. */
+export function rollbackLink(title: Title, info: { name: string; count: number } | null): string {
+  if (!info) return '';
+  const label = info.count > 10 ? 'rollback more than 10 edits' : `rollback ${info.count} edit${info.count === 1 ? '' : 's'}`;
+  return `<span class="mw-rollback-link">[<a href="${escapeAttr(title.url({ action: 'rollback', from: info.name }))}">${label}</a>]</span>`;
+}
+
+/**
+ * action=rollback: revert all consecutive latest edits by one user to the last revision by
+ * someone else, in one minor edit. Needs the 'rollback' right and a POST with the edit token.
+ */
+export async function rollbackAction(ctx: Ctx, title: Title): Promise<View | Response> {
+  const db = ctx.db;
+  const from = (ctx.param('from') ?? '').trim();
+  const fail = (msg: string, status = 400) => errorView('Rollback failed', msg, status, title);
+  if (!can(ctx.user, 'rollback')) return errorView('Permission error', 'You do not have permission to roll back edits.', 403, title);
+  const page = await getPage(db, title);
+  if (!page) return fail('There is no page with this title.', 404);
+  const latest = await getRevision(db, page.page_latest, false);
+  if (!latest || latest.actor_name !== from) {
+    return fail(`Cannot rollback last edit of ${escapeHtml(title.prefixedText)} by ${escapeHtml(from)}: someone else has edited the page since, or the edit was already rolled back.`, 409);
+  }
+
+  if (!ctx.isPost || !ctx.tokenOk()) {
+    return {
+      kind: 'form',
+      heading: title.prefixedText,
+      headingPrefix: 'Roll back edits to ',
+      title,
+      action: 'other',
+      noindex: true,
+      errors: ctx.isPost ? ['Your session expired. Please try again.'] : [],
+      intro: `<p>Revert the latest consecutive edits by ${userLinkHtml(from, !latest.actor_user)} to the last revision by another user?</p>`,
+      form: { method: 'post', action: title.url({ action: 'rollback', from }), submit: 'Rollback', fields: [] },
+    };
+  }
+
+  const blockErrors = await editPermissionErrors(db, ctx.user, title, page);
+  if (blockErrors.length) return errorView('Permission error', blockErrors.map((e) => escapeHtml(e.message)).join('<br>'), 403, title);
+
+  const target = await db
+    .prepare(
+      `SELECT rev_id FROM revision WHERE rev_page = ? AND rev_actor != ? ORDER BY rev_id DESC LIMIT 1`,
+    )
+    .bind(page.page_id, latest.rev_actor)
+    .first<{ rev_id: number }>();
+  if (!target) return fail(`Cannot rollback: ${escapeHtml(from)} is the only editor of this page.`);
+  const targetRev = (await getRevision(db, target.rev_id))!;
+  const text = targetRev.rev_content ?? '';
+  const summary =
+    `Reverted edits by [[Special:Contributions/${from}|${from}]] ([[User talk:${from}|talk]]) to last revision by ` +
+    (targetRev.actor_user ? `[[User:${targetRev.actor_name}|${targetRev.actor_name}]]` : `[[Special:Contributions/${targetRev.actor_name}|${targetRev.actor_name}]]`);
+  const actorId = await getOrCreateActor(db, ctx.user.isAnon ? null : ctx.user.id, ctx.user.name);
+  const result = await saveRevision(db, {
+    title, text, summary, minor: true, actorId, userId: ctx.user.isAnon ? null : ctx.user.id,
+    baseRevId: page.page_latest, isRedirect: !!getRedirectTarget(text),
+  });
+  if (result.status === 'conflict') return fail('Someone else edited the page while you were rolling back. Please try again.', 409);
+  if (result.status === 'saved') await updatePageLinks(ctx, title, result.pageId, result.revId, text);
+  return {
+    kind: 'message',
+    heading: 'Rollback finished',
+    title,
+    action: 'other',
+    html: `<p>Reverted edits by ${userLinkHtml(from, !latest.actor_user)}; changed back to last revision by ${userLinkHtml(targetRev.actor_name, !targetRev.actor_user)}.</p><p>Return to <a href="${escapeAttr(title.url())}">${escapeHtml(title.prefixedText)}</a>.</p>`,
+  };
+}
+
 // ---- purge ----------------------------------------------------------------------------------
 
 /** action=purge: drop the cached rendering. Needs a POST, like MediaWiki. */
@@ -482,6 +594,8 @@ export async function historyAction(ctx: Ctx, title: Title): Promise<View> {
     latestId: page.page_latest,
     nextOffset: rows.length > limit ? rows[limit - 1].rev_id : null,
     limit,
+    canUndo: can(ctx.user, 'edit'),
+    rollback: !offset && can(ctx.user, 'rollback') ? rollbackLink(title, await rollbackCount(ctx.db, page.page_id)) : undefined,
     noindex: true,
     ...tabs,
   };
@@ -547,6 +661,11 @@ export async function diffAction(ctx: Ctx, title: Title): Promise<View> {
     nextId: await getAdjacentRevisionId(db, newRev.rev_page, newRev.rev_id, 'next'),
     latestId: newRev.page_latest!,
     renderedHtml,
+    undoHref: oldRev && can(ctx.user, 'edit') ? pageTitle.url({ action: 'edit', undoafter: oldRev.rev_id, undo: newRev.rev_id }) : undefined,
+    rollback:
+      newRev.rev_id === newRev.page_latest && can(ctx.user, 'rollback')
+        ? rollbackLink(pageTitle, await rollbackCount(db, newRev.rev_page))
+        : undefined,
     noindex: true,
     ...tabs,
   };

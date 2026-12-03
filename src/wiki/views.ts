@@ -76,6 +76,10 @@ export interface HistoryView extends ViewBase {
   latestId: number;
   nextOffset: number | null;
   limit: number;
+  /** Show "undo" links. */
+  canUndo: boolean;
+  /** "rollback N edits" link HTML for the latest revision. */
+  rollback?: string;
 }
 
 export interface DiffView extends ViewBase {
@@ -87,6 +91,8 @@ export interface DiffView extends ViewBase {
   nextId: number | null;
   latestId: number;
   renderedHtml: string | null;
+  undoHref?: string;
+  rollback?: string;
 }
 
 export interface ProtectView extends ViewBase {
@@ -106,6 +112,8 @@ export interface ChangeListView extends ViewBase {
   targetExists?: boolean;
   nextOffset: number | null;
   block?: BlockRow | null;
+  /** Rollback link HTML by rev_id, for the user's current revisions (contributions). */
+  rollback?: Record<number, string>;
 }
 
 export interface ListView extends ViewBase {

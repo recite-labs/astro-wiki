@@ -40,6 +40,9 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   MediaWiki's `Sanitizer.php`.
 - Editing: preview, "show changes", section editing (`&section=N`) and "Add topic" on talk pages.
   The edit conflict check is atomic. Edits to different sections are merged automatically.
+- Undo (`action=edit&undo=N&undoafter=M`) with a three-way merge of the undone change into the
+  current text, refused when later edits conflict. Rollback (sysop) reverts a user's consecutive
+  latest edits in one click from history, diffs and contributions.
 - History with "compare selected revisions", MediaWiki-style two-column diffs with word-level
   highlighting, old revisions, and `action=raw`.
 - MediaWiki URLs: `/wiki/Title` and `/w/index.php?title=…&action=edit|history|raw|protect`, plus

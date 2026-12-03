@@ -2,7 +2,7 @@
  * Two-column diffs in the style of MediaWiki's DifferenceEngine: line diff, with word-level
  * highlighting inside changed lines.
  */
-import { diffLines, diffWordsWithSpace } from 'diff';
+import { diffArrays, diffLines, diffWordsWithSpace } from 'diff';
 import { escapeHtml } from './html';
 
 export type DiffRow =
@@ -84,4 +84,60 @@ export function diffRows(oldText: string, newText: string): DiffRow[] {
     prevKept = true;
   });
   return out;
+}
+
+/** For each line of `base` that survives unchanged in `other`, the index it has there. */
+function lineMatches(base: string[], other: string[]): (number | undefined)[] {
+  const map: (number | undefined)[] = new Array(base.length);
+  let i = 0;
+  let j = 0;
+  for (const part of diffArrays(base, other)) {
+    const n = part.value.length;
+    if (part.added) j += n;
+    else if (part.removed) i += n;
+    else {
+      for (let k = 0; k < n; k++) map[i + k] = j + k;
+      i += n;
+      j += n;
+    }
+  }
+  return map;
+}
+
+const sameLines = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Line-based three-way merge (diff3): apply both "base → a" and "base → b" to base.
+ * Returns null when they change the same lines differently. Used for undo: merging the current
+ * text with "the undone revision → the revision before it".
+ */
+export function merge3(baseText: string, aText: string, bText: string): string | null {
+  const base = baseText.split('\n');
+  const a = aText.split('\n');
+  const b = bText.split('\n');
+  const ma = lineMatches(base, a);
+  const mb = lineMatches(base, b);
+  const out: string[] = [];
+  let i = 0;
+  let j = 0;
+  let k = 0;
+  const resolve = (bc: string[], ac: string[], cc: string[]): boolean => {
+    if (sameLines(ac, bc)) out.push(...cc);
+    else if (sameLines(cc, bc) || sameLines(ac, cc)) out.push(...ac);
+    else return false;
+    return true;
+  };
+  for (let p = 0; p <= base.length; p++) {
+    // A sync point: a base line kept by both sides (or the end of the text).
+    const atEnd = p === base.length;
+    if (!atEnd && (ma[p] === undefined || mb[p] === undefined)) continue;
+    const aEnd = atEnd ? a.length : ma[p]!;
+    const bEnd = atEnd ? b.length : mb[p]!;
+    if (!resolve(base.slice(i, p), a.slice(j, aEnd), b.slice(k, bEnd))) return null;
+    if (!atEnd) out.push(base[p]);
+    i = p + 1;
+    j = aEnd + 1;
+    k = bEnd + 1;
+  }
+  return out.join('\n');
 }

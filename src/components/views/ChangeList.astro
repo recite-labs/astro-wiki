@@ -112,6 +112,7 @@ const nsOptions = Object.entries(NAMESPACE_NAMES).filter(([id]) => Number(id) >=
           {' '}<a href={t.url()}>{t.prefixedText}</a>
           {r.rev_comment && <span class="comment">(<Fragment set:html={formatComment(r.rev_comment, t)} />)</span>}
           {isCur && <span class="mw-uctop"> (current)</span>}
+          {view.rollback?.[r.rev_id] && <Fragment set:html={' ' + view.rollback[r.rev_id]} />}
         </li>
       );
     })}

@@ -390,6 +390,49 @@ await step('category pages list subcategories and pages by sort key; hidden cate
   assert.match(await a.textContent('#bodyContent'), new RegExp(`${cat} \\(5 members\\)`));
 });
 
+await step('undo an older edit (three-way merge) and rollback', async () => {
+  const p = `Undo test ${run}`;
+  const raw = async () => (await a.request.get(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=raw`)).text();
+  const history = async () => a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=history`);
+  await edit(a, p, 'line one\nline two\nline three\nline four');
+  await edit(b, p, 'line one\nline TWO by bob\nline three\nline four');
+  await edit(a, p, 'line one\nline TWO by bob\nline three\nline four edited');
+  // Undo Bob's edit from the history page; the later edit to line four is kept.
+  await history();
+  await a.locator('#pagehistory li').nth(1).locator('a:text("undo")').click();
+  await a.waitForLoadState();
+  assert.equal(await a.inputValue('#wpTextbox1'), 'line one\nline two\nline three\nline four edited');
+  assert.match(await a.inputValue('#wpSummary'), new RegExp(`^Undo revision \\d+ by \\[\\[Special:Contributions/${bob}`));
+  assert.match(await a.textContent('#bodyContent'), /The edit can be undone/);
+  assert.ok((await a.locator('#wikiDiff .diff-deletedline').count()) >= 1);
+  await a.click('button[name=wpSave]');
+  await a.waitForLoadState();
+  assert.equal(await raw(), 'line one\nline two\nline three\nline four edited');
+  // Once line two has changed again, undoing Bob's edit conflicts and is refused.
+  await edit(a, p, 'line one\nline two again\nline three\nline four edited');
+  await history();
+  await a.locator('#pagehistory li').nth(3).locator('a:text("undo")').click();
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), /could not be undone due to conflicting intermediate edits/);
+  // Rollback: two edits by Bob go back to the admin's version in one click.
+  await edit(b, p, 'vandalism 1');
+  await edit(b, p, 'vandalism 2');
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=history`);
+  await a.click('.mw-rollback-link a:text("rollback 2 edits")');
+  await a.waitForLoadState();
+  await a.click('button.cdx-button--weight-primary');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`Reverted edits by ${bob}`));
+  assert.equal(await raw(), 'line one\nline two again\nline three\nline four edited');
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=history`);
+  assert.match(await a.textContent('#pagehistory li:first-child'), new RegExp(`Reverted edits by ${bob}`));
+  // Rolling back again finds nothing to do; anonymous users can't roll back.
+  await anon.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=rollback&from=${encodeURIComponent(bob)}`);
+  assert.match(await anon.textContent('#bodyContent'), /do not have permission/);
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=rollback&from=${encodeURIComponent(bob)}`);
+  assert.match(await a.textContent('#bodyContent'), /someone else has edited the page since/);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);

@@ -20,6 +20,9 @@ function header(rev: RevisionRow | null, side: 'old' | 'new'): string {
   html += `<div>${userToolLinks(rev.actor_name, !rev.actor_user)}</div>`;
   html += `<div>${rev.rev_minor_edit ? '<abbr class="minoredit" title="This is a minor edit">m</abbr> ' : ''}${rev.rev_comment ? `<span class="comment">(${formatComment(rev.rev_comment, t)})</span>` : ''}</div>`;
   if (side === 'old' && view.prevId) html += `<div><a href="${escapeAttr(t.url({ diff: 'prev', oldid: rev.rev_id }))}">← Previous edit</a></div>`;
+  if (side === 'new' && (view.undoHref || view.rollback)) {
+    html += `<div>${view.rollback ?? ''}${view.rollback && view.undoHref ? ' ' : ''}${view.undoHref ? `(<a href="${escapeAttr(view.undoHref)}">undo</a>)` : ''}</div>`;
+  }
   if (side === 'new' && view.nextId) html += `<div><a href="${escapeAttr(t.url({ diff: 'next', oldid: rev.rev_id }))}">Next edit →</a></div>`;
   return html;
 }

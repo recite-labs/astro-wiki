@@ -15,7 +15,8 @@ export type Right =
   | 'protect'
   | 'block'
   | 'userrights'
-  | 'refreshlinks'; // run Special:RefreshLinks
+  | 'refreshlinks' // run Special:RefreshLinks
+  | 'rollback'; // one-click revert of a user's latest edits
 
 export const config = {
   /** $wgSitename */
@@ -39,7 +40,7 @@ export const config = {
     '*': { read: true, createaccount: true },
     user: { edit: true, createpage: true, createtalk: true, minoredit: true },
     autoconfirmed: { editsemiprotected: true },
-    sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true },
+    sysop: { editsemiprotected: true, editprotected: true, editinterface: true, protect: true, block: true, refreshlinks: true, rollback: true },
     bureaucrat: { userrights: true },
   } as Record<string, Partial<Record<Right, boolean>>>,
 
