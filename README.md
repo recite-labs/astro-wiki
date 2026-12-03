@@ -146,6 +146,32 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   blocks for users and IPs (with expiry, optionally preventing account creation), user rights
   management, and logs for all of these.
 
+**API**
+
+`/w/api.php` implements a subset of the
+[MediaWiki Action API](https://www.mediawiki.org/wiki/API:Main_page), so bots and tools such as
+Pywikibot and mwclient can read and edit the wiki:
+
+- `action=query`:
+  - `meta=siteinfo|tokens|userinfo`
+  - `prop=info|revisions`: `rvprop=content|ids|timestamp|user|comment|…` and `rvslots=main`;
+    `titles`, `pageids` and `revids`; `redirects`
+  - `list=allpages|recentchanges|search|usercontribs`, with `continue`
+- `action=parse`: wikitext or a page to HTML, with links, templates, categories and sections
+- `action=edit`:
+  - `text`, `appendtext`, `prependtext`, `section` (including `new`) and `summary`
+  - conflict detection with `baserevid` or `basetimestamp`; `createonly` and `nocreate`
+  - `watchlist`
+- `action=login`, `action=clientlogin` and `action=logout`
+- `format=json` in `formatversion=1` or `2`, MediaWiki-style errors (`{"error": {"code": …}}` and
+  a `MediaWiki-API-Error` header), `assert=user|anon`, and `origin=*` for anonymous CORS
+  requests. `maxlag` is accepted and ignored.
+
+Writes need a POST and the CSRF token from `meta=tokens`, so a client has to keep cookies. Edits
+go through the same code as the edit form, with the same permissions, spam checks and rate
+limits. siteinfo reports `MediaWiki 1.43.0-astrowiki` as the generator because clients check the
+MediaWiki version to choose which API features to use.
+
 **Special pages**
 
 RecentChanges, Watchlist, EditWatchlist, AbuseLog, Preferences, ChangeEmail, ConfirmEmail, PasswordReset, Contributions, AllPages, Categories, WhatLinksHere, MovePage, Undelete, Upload, ListFiles, FilePath, Search, Random, ListUsers,
@@ -168,7 +194,8 @@ design system:
 
 Lua modules (`{{#invoke:}}`), `<gallery>`, non-image files (PDF, audio, video), reverting a file
 to an old version, moving subpages,
-skins and interface-language preferences, and the MediaWiki API (`api.php`).
+skins and interface-language preferences, and most of the MediaWiki API beyond the modules
+listed above.
 
 ## Run locally
 
@@ -294,6 +321,8 @@ The end-to-end suite covers:
 - watchlists: the watch tab, unseen changes, the edit checkbox and both watchlist editors
 - file uploads: permissions, type and SVG checks, the file page, thumbnails and inline images,
   serving headers, new versions, delete and undelete, and moves
+- api.php: siteinfo, tokens, login, edits (sections, conflicts, append, no-change), revisions in
+  both format versions, parse, lists with continuation, errors and logout
 - login throttling, logging out and logging back in
 
 ## Layout
@@ -315,6 +344,7 @@ src/wiki/search.ts        full-text index (FTS5), query parsing and ranked resul
 src/wiki/antispam.ts      rate limits, spam blacklist, Turnstile CAPTCHA, abuse log (pure parts in spam.ts)
 src/wiki/specials.ts      special pages
 src/wiki/dispatch.ts      /wiki/… and /w/index.php routing
+src/wiki/api.ts           /w/api.php (Action API subset)
 src/wiki/db.ts            D1 queries
 src/wiki/links.ts         link tables (LinksUpdate) and their reports
 src/wiki/parsercache.ts   rendered-page cache and invalidation

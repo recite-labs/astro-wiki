@@ -23,7 +23,7 @@ import { escapeAttr, escapeHtml } from './html';
 import { getRedirectTarget, parse, preSaveTransform, type ParseOutput } from './parser';
 import { preprocess, substituteTemplates } from './preprocessor';
 import { getSection, replaceSection, sectionHeading } from './sections';
-import { formatTime, parseExpiry } from './time';
+import { formatTime, nowIso, parseExpiry } from './time';
 import { NS, Title } from './title';
 import { can, editPermissionErrors, PROTECTION_LEVELS } from './user';
 import { errorView, type ArticleView, type DiffView, type EditView, type HistoryView, type ProtectView, type View } from './views';
@@ -72,7 +72,7 @@ export async function updatePageLinks(
 }
 
 /** MediaWiki's pre-save transform: {{subst:}} first, then signatures and the pipe trick. */
-async function pst(ctx: Ctx, text: string, title: Title): Promise<string> {
+export async function pst(ctx: Ctx, text: string, title: Title): Promise<string> {
   const substituted = await substituteTemplates(text.replace(/\r\n?/g, '\n'), {
     title,
     now: new Date(),
@@ -374,24 +374,113 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
     view.status = 403;
     return view;
   }
-  if (byteLength(text) > config.maxArticleSize) {
-    view.notices.push(`The text you have submitted is too long (maximum ${config.maxArticleSize / 1024} KiB).`);
+  const result = await performEdit(ctx, title, { text, summary, minor, baseRevId, section, watch: view.watchThis }, page, latest);
+  if (result.status === 'error') {
+    switch (result.code) {
+      case 'missingtitle':
+        return errorView('Section not found', 'This page does not exist.', 404, title);
+      case 'spamblacklist':
+        view.notices.push(
+          `<strong>The text you wanted to publish was blocked by the spam filter.</strong> This is probably caused by a link to a blacklisted external site. The following text is what triggered our spam filter: <code>${escapeHtml(result.match ?? '')}</code>`,
+        );
+        break;
+      case 'captcha':
+        view.notices.push('Your edit includes new external links. To help protect against automated spam, please complete the check below and publish again.');
+        view.captchaHtml = captchaHtml(captchaSiteKey()!);
+        break;
+      case 'pagedeleted':
+        // The page was deleted while the user was editing: keep their text, saving now recreates it.
+        return {
+          ...view,
+          baseRevId: 0,
+          isNew: true,
+          section: '',
+          text: result.fullText ?? text,
+          notices: [
+            '<strong>Warning: This page has been deleted since you started editing it.</strong> Check the deletion log to see why. If you publish your text, the page will be created again.',
+            await deletedNotice(ctx, title, false),
+          ].filter(Boolean),
+          status: 409,
+        };
+      case 'editconflict': {
+        const fresh = await getPage(db, title);
+        const freshRev = fresh ? await getRevision(db, fresh.page_latest) : null;
+        const freshText = freshRev?.rev_content ?? '';
+        return {
+          ...view,
+          heading: title.prefixedText,
+          headingPrefix: 'Edit conflict: ',
+          text: sectionNum !== null ? getSection(freshText, sectionNum) ?? freshText : freshText,
+          baseRevId: fresh?.page_latest ?? 0,
+          isNew: !fresh,
+          conflict: { yourText: text },
+          diff: diffRows(sectionNum !== null ? getSection(freshText, sectionNum) ?? '' : freshText, text),
+          notices: [
+            'Someone else has changed this page since you started editing it. The upper text area contains the page text as it currently exists. Your changes are shown in the lower text area. You will have to merge your changes into the existing text. <strong>Only</strong> the text in the upper text area will be saved.',
+          ],
+          status: 409,
+        };
+      }
+      default:
+        view.notices.push(result.message);
+    }
+    if (result.httpStatus !== 200) view.status = result.httpStatus;
     return view;
+  }
+  const fullText = result.fullText;
+
+  let anchor = '';
+  if (sectionNum !== null) {
+    const h = /^(={1,6})(.+?)\1\s*$/m.exec(text)?.[2]?.trim();
+    if (h) anchor = '#' + h.replace(/ /g, '_');
+  } else if (section === 'new' && sectionTitle) {
+    anchor = '#' + sectionTitle.replace(/ /g, '_');
+  }
+  const after = getRedirectTarget(fullText) ? title.url({ redirect: 'no' }) : title.url();
+  return ctx.redirect(after + (anchor ? encodeURI(anchor) : ''), 303);
+}
+
+export type EditErrorCode =
+  | 'toolong' | 'emptynewsection' | 'nosuchsection' | 'missingtitle' | 'emptypage'
+  | 'spamblacklist' | 'captcha' | 'ratelimited' | 'editconflict' | 'pagedeleted';
+
+export type EditResult =
+  | { status: 'saved'; fullText: string; revId: number; pageId: number; created: boolean; oldRevId: number; timestamp: string }
+  | { status: 'nochange'; fullText: string; pageId: number; revId: number }
+  | { status: 'error'; code: EditErrorCode; message: string; httpStatus: number; match?: string; fullText?: string };
+
+/**
+ * Save an edit: sections, pre-save transform, spam checks, CAPTCHA, rate limits, conflict
+ * detection, link tables and watchlists. Used by the edit form and by api.php?action=edit.
+ * Permission checks (editPermissionErrors) are the caller's job.
+ */
+export async function performEdit(
+  ctx: Ctx,
+  title: Title,
+  input: { text: string; summary: string; minor: boolean; baseRevId: number; section: string; watch?: boolean },
+  page: PageRow | null,
+  latest: RevisionRow | null,
+): Promise<EditResult> {
+  const db = ctx.db;
+  const { text, summary, minor, baseRevId, section } = input;
+  const fail = (code: EditErrorCode, message: string, httpStatus = 200, extra: { match?: string; fullText?: string } = {}): EditResult => ({ status: 'error', code, message, httpStatus, ...extra });
+  const sectionNum = section && section !== 'new' ? Number(section) : null;
+  const sectionTitle = section === 'new' ? summary : null;
+
+  if (byteLength(text) > config.maxArticleSize) {
+    return fail('toolong', `The text you have submitted is too long (maximum ${config.maxArticleSize / 1024} KiB).`);
   }
 
   let fullText: string;
   let effectiveBase = baseRevId;
   const current = latest?.rev_content ?? '';
   if (section === 'new') {
-    if (!text.trim()) {
-      view.notices.push('You must enter some text for the new section.');
-      return view;
-    }
+    if (!text.trim()) return fail('emptynewsection', 'You must enter some text for the new section.');
     const heading = sectionTitle ? `== ${sectionTitle} ==\n\n` : '';
     fullText = current ? `${current.replace(/\s+$/, '')}\n\n${heading}${text}` : `${heading}${text}`;
     effectiveBase = page?.page_latest ?? 0; // adding a section never conflicts
   } else if (sectionNum !== null) {
-    if (!page || !latest) return errorView('Section not found', 'This page does not exist.', 404, title);
+    if (!page || !latest) return fail('missingtitle', "The page you specified doesn't exist.", 404);
     let baseText = current;
     if (baseRevId && baseRevId !== page.page_latest) {
       // Someone saved meanwhile. If our section is unchanged since our base, merge automatically.
@@ -402,19 +491,13 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
       else baseText = current;
     }
     const replaced = replaceSection(baseText, sectionNum, text);
-    if (replaced === null) {
-      view.notices.push('The section you were editing no longer exists.');
-      return view;
-    }
+    if (replaced === null) return fail('nosuchsection', 'The section you were editing no longer exists.');
     fullText = replaced;
   } else {
     fullText = text;
   }
 
-  if (!page && !fullText.trim()) {
-    view.notices.push('You cannot create an empty page.');
-    return view;
-  }
+  if (!page && !fullText.trim()) return fail('emptypage', 'You cannot create an empty page.');
 
   fullText = await pst(ctx, fullText, title);
   let finalSummary = summary;
@@ -424,28 +507,15 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
 
   // Anti-spam: blacklisted links, CAPTCHA for new external links, then rate limits.
   const spam = await checkSpam(ctx, 'edit', title, current, fullText);
-  if (spam) {
-    view.notices.push(
-      `<strong>The text you wanted to publish was blocked by the spam filter.</strong> This is probably caused by a link to a blacklisted external site. The following text is what triggered our spam filter: <code>${escapeHtml(spam)}</code>`,
-    );
-    view.status = 403;
-    return view;
-  }
+  if (spam) return fail('spamblacklist', `The text you wanted to publish was blocked by the spam filter: ${spam}`, 403, { match: spam });
   if (addedLinks(current, fullText).length && needsCaptcha(ctx, 'addUrl')) {
     const solved = ctx.param('cf-turnstile-response') !== null && (await verifyCaptcha(ctx));
     if (!solved) {
       if (ctx.param('cf-turnstile-response') !== null) await logAbuse(ctx, 'edit', title, 'captcha', 'failed');
-      view.notices.push('Your edit includes new external links. To help protect against automated spam, please complete the check below and publish again.');
-      view.captchaHtml = captchaHtml(captchaSiteKey()!);
-      view.status = 400;
-      return view;
+      return fail('captcha', 'This edit adds external links and needs a CAPTCHA.', 400);
     }
   }
-  if (await pingLimiter(ctx, 'edit', title)) {
-    view.notices.push(RATE_LIMIT_MESSAGE);
-    view.status = 429;
-    return view;
-  }
+  if (await pingLimiter(ctx, 'edit', title)) return fail('ratelimited', RATE_LIMIT_MESSAGE, 429);
 
   const actorId = await getOrCreateActor(db, ctx.user.isAnon ? null : ctx.user.id, ctx.user.name);
   const result = await saveRevision(db, {
@@ -461,53 +531,18 @@ export async function editAction(ctx: Ctx, title: Title): Promise<View | Respons
 
   if (result.status === 'conflict') {
     const fresh = await getPage(db, title);
-    if (!fresh && effectiveBase) {
-      // The page was deleted while the user was editing: keep their text, saving now recreates it.
-      return {
-        ...view,
-        baseRevId: 0,
-        isNew: true,
-        section: '',
-        text: fullText,
-        notices: [
-          '<strong>Warning: This page has been deleted since you started editing it.</strong> Check the deletion log to see why. If you publish your text, the page will be created again.',
-          await deletedNotice(ctx, title, false),
-        ].filter(Boolean),
-        status: 409,
-      };
-    }
-    const freshRev = fresh ? await getRevision(db, fresh.page_latest) : null;
-    const freshText = freshRev?.rev_content ?? '';
-    return {
-      ...view,
-      heading: title.prefixedText,
-      headingPrefix: 'Edit conflict: ',
-      text: sectionNum !== null ? getSection(freshText, sectionNum) ?? freshText : freshText,
-      baseRevId: fresh?.page_latest ?? 0,
-      isNew: !fresh,
-      conflict: { yourText: text },
-      diff: diffRows(sectionNum !== null ? getSection(freshText, sectionNum) ?? '' : freshText, text),
-      notices: [
-        'Someone else has changed this page since you started editing it. The upper text area contains the page text as it currently exists. Your changes are shown in the lower text area. You will have to merge your changes into the existing text. <strong>Only</strong> the text in the upper text area will be saved.',
-      ],
-      status: 409,
-    };
+    if (!fresh && effectiveBase) return fail('pagedeleted', 'The page has been deleted since you fetched its timestamp.', 409, { fullText });
+    return fail('editconflict', 'Edit conflict.', 409);
   }
+  if (result.status === 'nochange') return { status: 'nochange', fullText, pageId: page?.page_id ?? 0, revId: page?.page_latest ?? 0 };
 
-  if (result.status === 'saved') {
-    await updatePageLinks(ctx, title, result.pageId, result.revId, fullText, { created: result.created });
-    await afterEdit(ctx, title, result.revId, view.watchThis);
-  }
-
-  let anchor = '';
-  if (sectionNum !== null) {
-    const h = /^(={1,6})(.+?)\1\s*$/m.exec(text)?.[2]?.trim();
-    if (h) anchor = '#' + h.replace(/ /g, '_');
-  } else if (section === 'new' && sectionTitle) {
-    anchor = '#' + sectionTitle.replace(/ /g, '_');
-  }
-  const after = getRedirectTarget(fullText) ? title.url({ redirect: 'no' }) : title.url();
-  return ctx.redirect(after + (anchor ? encodeURI(anchor) : ''), 303);
+  await updatePageLinks(ctx, title, result.pageId, result.revId, fullText, { created: result.created });
+  await afterEdit(ctx, title, result.revId, input.watch);
+  const saved = await getRevision(db, result.revId, false);
+  return {
+    status: 'saved', fullText, revId: result.revId, pageId: result.pageId, created: result.created,
+    oldRevId: page?.page_latest ?? 0, timestamp: saved?.rev_timestamp ?? nowIso(),
+  };
 }
 
 /** Watchlist bookkeeping after a save: notify other watchers, apply "Watch this page". */

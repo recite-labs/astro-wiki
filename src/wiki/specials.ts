@@ -6,7 +6,7 @@ import { config } from './config';
 import type { Ctx } from './context';
 import {
   countUsers, getActiveBlock, getActorByName, getAllPages, getLogs, getOrCreateActor, getProtectedPages,
-  getRandomPage, getRecentChanges, type ChangeRow, getUserByName, getUserGroups, listBlocks, listUsers, logStatement, pagesExist,
+  getRandomPage, getRecentChanges, type ChangeRow, getUserByName, type UserRow, getUserGroups, listBlocks, listUsers, logStatement, pagesExist,
 } from './db';
 import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
 import { escapeAttr, escapeHtml } from './html';
@@ -90,29 +90,36 @@ const userLogin: Handler = async (ctx) => {
     view.errors.push('There seems to be a problem with your login session; this action has been canceled as a precaution against session hijacking. Please resubmit the form.');
     return view;
   }
-  const name = normalizeUserName(rawName);
-  const password = ctx.param('wpPassword') ?? '';
-  if (!name) {
-    view.errors.push('Incorrect username or password entered. Please try again.');
+  const result = await tryLogin(ctx, rawName, ctx.param('wpPassword') ?? '');
+  if (!result.ok) {
+    view.errors.push(result.message);
+    if (result.code === 'throttled') view.status = 429;
     return view;
   }
+  return ctx.redirect(returnTo(ctx), 303);
+};
+
+export type LoginResult = { ok: true; user: UserRow } | { ok: false; code: 'failed' | 'throttled'; message: string };
+
+/** Check a name and password (with the login throttle) and start a session. Used by api.php too. */
+export async function tryLogin(ctx: Ctx, rawName: string, password: string): Promise<LoginResult> {
+  const failed: LoginResult = { ok: false, code: 'failed', message: 'Incorrect username or password entered. Please try again.' };
+  const name = normalizeUserName(rawName);
+  if (!name) return failed;
   if (await isLoginThrottled(ctx.db, name)) {
-    view.errors.push('You have made too many recent login attempts. Please wait a few minutes before trying again.');
-    view.status = 429;
-    return view;
+    return { ok: false, code: 'throttled', message: 'You have made too many recent login attempts. Please wait a few minutes before trying again.' };
   }
   const user = await getUserByName(ctx.db, name);
   // Hash even for unknown users so response time doesn't reveal which names exist.
   const ok = user ? await verifyPassword(password, user.user_password) : (await hashPassword(password), false);
   if (!user || !ok) {
     await recordFailedLogin(ctx.db, name);
-    view.errors.push('Incorrect username or password entered. Please try again.');
-    return view;
+    return failed;
   }
   await clearFailedLogins(ctx.db, name);
   await createSession(ctx.db, ctx.astro.cookies, user.user_id, ctx.secure);
-  return ctx.redirect(returnTo(ctx), 303);
-};
+  return { ok: true, user };
+}
 
 const createAccount: Handler = async (ctx) => {
   const blocked = await getActiveBlock(ctx.db, null, ctx.user.ip);

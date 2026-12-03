@@ -1016,6 +1016,122 @@ await step('file uploads: Special:Upload, file pages, [[File:]] thumbnails, vers
   assert.match(await a.locator('figure[typeof="mw:File/Thumb"] img').getAttribute('src'), new RegExp(`Renamed_${run}\\.png$`));
 });
 
+await step('api.php: siteinfo, login, edit with conflicts, revisions, parse, lists, errors, logout', async () => {
+  const ctxApi = await browser.newContext();
+  const req = ctxApi.request;
+  const api = async (params, post = false) => {
+    const res = post
+      ? await req.post(`${BASE}/w/api.php`, { form: { format: 'json', ...params } })
+      : await req.get(`${BASE}/w/api.php?${new URLSearchParams({ format: 'json', ...params })}`);
+    assert.equal(res.status(), 200);
+    return res.json();
+  };
+  const v2 = { formatversion: '2' };
+
+  const si = await api({ action: 'query', meta: 'siteinfo', siprop: 'general|namespaces|statistics', ...v2 });
+  assert.match(si.query.general.generator, /^MediaWiki 1\.\d+/);
+  assert.equal(si.query.general.articlepath, '/wiki/$1');
+  assert.equal(si.query.namespaces['10'].name, 'Template');
+  assert.ok(si.query.statistics.edits > 0);
+  assert.equal(si.batchcomplete, true);
+
+  // Not logged in: the edit is refused, assert=user fails, writes must be POSTed with a token.
+  let tokens = await api({ action: 'query', meta: 'tokens', type: 'csrf|login', ...v2 });
+  assert.match(tokens.query.tokens.csrftoken, /\+\\$/);
+  let r = await api({ action: 'edit', title: 'API test', text: 'x', token: tokens.query.tokens.csrftoken, ...v2 }, true);
+  assert.equal(r.error.code, 'permissiondenied');
+  r = await api({ action: 'query', meta: 'userinfo', assert: 'user', ...v2 });
+  assert.equal(r.error.code, 'assertuserfailed');
+  r = await api({ action: 'edit', title: 'API test', text: 'x', token: tokens.query.tokens.csrftoken });
+  assert.equal(r.error.code, 'mustbeposted');
+  r = await api({ action: 'nonsense', ...v2 });
+  assert.equal(r.error.code, 'badvalue');
+
+  // action=login with a login token, then clientlogin with a wrong password.
+  r = await api({ action: 'login', lgname: admin, lgpassword: pw, lgtoken: tokens.query.tokens.logintoken, ...v2 }, true);
+  assert.equal(r.login.result, 'Success');
+  assert.equal(r.login.lgusername, admin);
+  // Logging in changes the tokens: the old one is refused.
+  r = await api({ action: 'clientlogin', username: admin, password: 'wrong', logintoken: tokens.query.tokens.logintoken, loginreturnurl: BASE, ...v2 }, true);
+  assert.equal(r.error.code, 'badtoken');
+  tokens = await api({ action: 'query', meta: 'tokens', type: 'login', ...v2 });
+  r = await api({ action: 'clientlogin', username: `Nobody ${run}`, password: 'wrong', logintoken: tokens.query.tokens.logintoken, loginreturnurl: BASE, ...v2 }, true);
+  assert.equal(r.clientlogin.status, 'FAIL');
+  r = await api({ action: 'query', meta: 'userinfo', uiprop: 'groups|rights', assert: 'user', maxlag: '5', ...v2 });
+  assert.equal(r.query.userinfo.name, admin);
+  assert.ok(r.query.userinfo.groups.includes('sysop'));
+
+  tokens = await api({ action: 'query', meta: 'tokens', ...v2 });
+  const token = tokens.query.tokens.csrftoken;
+  const title = `API page ${run}`;
+  r = await api({ action: 'edit', title, text: `Created by the API. [[${page1}]]\n\n== One ==\nfirst`, summary: 'via api', token, ...v2 }, true);
+  assert.equal(r.edit.result, 'Success');
+  assert.equal(r.edit.new, true);
+  const firstRev = r.edit.newrevid;
+  r = await api({ action: 'edit', title, text: `Created by the API. [[${page1}]]\n\n== One ==\nfirst`, token, ...v2 }, true);
+  assert.equal(r.edit.nochange, true);
+  r = await api({ action: 'edit', title, section: '1', text: '== One ==\nsecond', baserevid: String(firstRev), token, ...v2 }, true);
+  assert.equal(r.edit.oldrevid, firstRev);
+  // A full-page edit based on the first revision conflicts with the section edit.
+  r = await api({ action: 'edit', title, text: 'stale', baserevid: String(firstRev), token, ...v2 }, true);
+  assert.equal(r.error.code, 'editconflict');
+  r = await api({ action: 'edit', title, appendtext: '\nappended', token, ...v2 }, true);
+  assert.equal(r.edit.result, 'Success');
+  r = await api({ action: 'edit', title, text: 'x', createonly: '1', token, ...v2 }, true);
+  assert.equal(r.error.code, 'articleexists');
+  r = await api({ action: 'edit', title, text: 'x', token: 'bad+\\', ...v2 }, true);
+  assert.equal(r.error.code, 'badtoken');
+
+  // prop=revisions with slots, in both format versions.
+  r = await api({ action: 'query', prop: 'revisions|info', titles: `${title}|Nonexistent ${run}`, rvprop: 'content|ids|user|comment|timestamp', rvslots: 'main', ...v2 });
+  const [missing, pageEntry] = r.query.pages;
+  assert.equal(missing.missing, true);
+  assert.equal(pageEntry.revisions[0].slots.main.content, `Created by the API. [[${page1}]]\n\n== One ==\nsecond\nappended`);
+  assert.equal(pageEntry.revisions[0].user, admin);
+  assert.equal(pageEntry.lastrevid, pageEntry.revisions[0].revid);
+  r = await api({ action: 'query', prop: 'revisions', titles: title, rvprop: 'content|ids', rvlimit: '2' });
+  const v1page = Object.values(r.query.pages)[0];
+  assert.equal(v1page.revisions.length, 2);
+  assert.match(v1page.revisions[0]['*'], /appended/);
+  assert.ok(r.continue.rvcontinue);
+  r = await api({ action: 'query', prop: 'revisions', titles: title, rvprop: 'ids', rvlimit: '2', rvcontinue: r.continue.rvcontinue, ...v2 });
+  assert.equal(r.query.pages[0].revisions[0].revid, firstRev);
+
+  // action=parse.
+  r = await api({ action: 'parse', text: `'''Hi''' [[${page1}]] [[Missing ${run}]] {{PAGENAME}}\n== H ==`, title: 'Sandbox', prop: 'text|links|sections', ...v2 });
+  assert.match(r.parse.text, /<b>Hi<\/b>/);
+  assert.match(r.parse.text, /Sandbox/);
+  assert.deepEqual(r.parse.links.map((l) => [l.title, !!l.exists]), [[page1, true], [`Missing ${run}`, false]]);
+  assert.equal(r.parse.sections[0].line, 'H');
+  r = await api({ action: 'parse', page: title, prop: 'text|revid' });
+  assert.match(r.parse.text['*'], /appended/);
+
+  // Lists.
+  r = await api({ action: 'query', list: 'allpages', apprefix: title, ...v2 });
+  assert.deepEqual(r.query.allpages.map((p) => p.title), [title]);
+  r = await api({ action: 'query', list: 'allpages', aplimit: '1', ...v2 });
+  assert.ok(r.continue.apcontinue);
+  r = await api({ action: 'query', list: 'recentchanges', rcprop: 'title|ids|user|sizes|flags', rclimit: '3', ...v2 });
+  assert.equal(r.query.recentchanges[0].title, title);
+  assert.equal(r.query.recentchanges[0].user, admin);
+  r = await api({ action: 'query', list: 'usercontribs', ucuser: admin, uclimit: '1', ...v2 });
+  assert.equal(r.query.usercontribs[0].top, true);
+  r = await api({ action: 'query', list: 'search', srsearch: 'appended', ...v2 });
+  assert.ok(r.query.search.some((h) => h.title === title));
+  assert.ok(r.query.searchinfo.totalhits >= 1);
+
+  // The edits show up in the wiki like any other.
+  await anon.goto(`${BASE}/w/index.php?title=${encodeURIComponent(title)}&action=history`);
+  assert.equal(await anon.locator('#pagehistory li').count(), 3);
+
+  // Logout ends the session.
+  r = await api({ action: 'logout', token, ...v2 }, true);
+  assert.deepEqual(Object.keys(r), ['servedby']);
+  r = await api({ action: 'query', meta: 'userinfo', ...v2 });
+  assert.equal(r.query.userinfo.anon, true);
+  await ctxApi.close();
+});
+
 await step('login throttle and wrong password', async () => {
   for (let i = 0; i < 5; i++) {
     await anon.goto(`${BASE}/wiki/Special:UserLogin`);
