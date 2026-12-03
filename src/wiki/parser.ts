@@ -4,7 +4,7 @@
  * strip (nowiki/pre/comments) → behaviour switches → HTML sanitizer → tables → headings →
  * internal links → quotes → external links → block levels (lists, paragraphs, <pre>) → TOC.
  *
- * Not supported (yet): <ref>, images, Lua modules.
+ * References (<ref>, <references />) are handled in cite.ts. Not supported (yet): images, Lua modules.
  */
 import { escapeAttr, escapeHtml, stripTags } from './html';
 import { sanitizeAttributes, sanitizeHtml } from './sanitizer';
@@ -12,6 +12,7 @@ import { anchorEncode, decodeHtmlEntities, NS, Title } from './title';
 import { formatTime } from './time';
 import { preprocess, type TemplateSource } from './preprocessor';
 import { HEADING_RE, markSectionHeadings } from './sections';
+import { doCite } from './cite';
 
 export { HEADING_RE };
 
@@ -137,6 +138,7 @@ export async function parse(input: string, opts: ParseOptions): Promise<ParseOut
   text = pre.text;
 
   text = stripExtensionTags(text, st);
+  text = doCite(text, { mark: (html, kind) => st.mark(html, kind), inline: (wikitext) => parseInline(wikitext, st) });
   text = doMagicWords(text, st);
   text = sanitizeHtml(text, (tag) => st.mark(tag, 'T'));
   text = doTables(text, st);
@@ -279,6 +281,14 @@ function stripExtensionTags(text: string, st: ParserState): string {
     return inline ? st.mark(`<code class="${cls}">${code}</code>`) : st.mark(`<div class="${cls}"><pre>${code}</pre></div>`, 'B');
   });
   return text;
+}
+
+/** Inline wikitext (ref content): HTML, links, bold/italic and external links, no block structure. */
+function parseInline(text: string, st: ParserState): string {
+  let out = sanitizeHtml(text, (tag) => st.mark(tag, 'T'));
+  out = doInternalLinks(out, st);
+  out = out.split('\n').map(doQuotes).join('\n');
+  return doExternalLinks(out, st);
 }
 
 /** Behaviour switches (__NOTOC__, …). Templates and variables are handled by the preprocessor. */

@@ -294,3 +294,17 @@ h4 { margin: var(--spacing-100) 0 var(--spacing-25); }
   table.diff { font-size: var(--font-size-x-small); }
   .wiki-form.inline .cdx-text-input, .wiki-form.inline .cdx-select { min-width: 0; width: 100%; }
 }
+
+/* References (Cite) */
+sup.reference { line-height: 1; white-space: nowrap; font-weight: var(--font-weight-normal); unicode-bidi: isolate; }
+sup.reference a { padding: 0 1px; }
+sup.reference:target, ol.references li:target { background-color: var(--background-color-progressive-subtle); }
+.mw-references-wrap { font-size: var(--font-size-small); margin-bottom: var(--spacing-50); }
+.mw-references-columns { column-width: 30em; column-gap: var(--spacing-200); }
+.mw-references-columns li { break-inside: avoid-column; }
+ol.references { margin: var(--spacing-25) 0 0 var(--spacing-200); padding: 0; }
+ol.references li { margin-bottom: var(--spacing-12, 2px); }
+ol.references[data-mw-group] { list-style-type: decimal; }
+.mw-cite-backlink { color: var(--color-subtle); margin-right: var(--spacing-25); }
+.mw-cite-backlink sup { font-size: var(--font-size-x-small); }
+.mw-ext-cite-error { font-size: var(--font-size-small); }

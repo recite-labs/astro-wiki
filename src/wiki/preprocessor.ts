@@ -16,7 +16,7 @@ import { anchorEncode, decodeHtmlEntities, NAMESPACE_NAMES, namespaceFromName, N
 
 // ---- the tree -------------------------------------------------------------------------------
 
-export type PNode = string | TplNode | ArgNode | RawNode | EqNode;
+export type PNode = string | TplNode | ArgNode | RawNode | EqNode | ExtNode;
 interface Part {
   nodes: PNode[];
   /** Index in `nodes` of the '=' that splits a named argument, or -1. */
@@ -42,6 +42,17 @@ interface RawNode {
 interface EqNode {
   t: 'eq';
 }
+/**
+ * <ref>…</ref>: like MediaWiki's extension-tag nodes, opaque while splitting template arguments
+ * (a "|" inside a ref doesn't start a new argument), but expanded with the frame, as Cite's
+ * recursiveTagParse does.
+ */
+interface ExtNode {
+  t: 'ext';
+  open: string;
+  close: string;
+  inner: PNode[];
+}
 const EQ: EqNode = { t: 'eq' };
 
 /**
@@ -54,6 +65,7 @@ export type TreeMode = 'view' | 'include' | 'pst';
 
 const RAW_TAGS = new Set(['nowiki', 'pre', 'syntaxhighlight', 'source']);
 const INCLUSION_TAGS = new Set(['includeonly', 'noinclude', 'onlyinclude']);
+const EXT_TAGS = new Set(['ref', 'references']);
 const TAG_RE = /<(\/?)([a-zA-Z]+)(\s[^<>]*?)?(\/?)>/y;
 const PLAIN_RE = /[^{}\[\]|=<]+/y;
 
@@ -139,6 +151,18 @@ export function buildTree(text: string, mode: TreeMode): PNode[] {
         push({ t: 'raw', text: text.slice(i, stop) });
         i = stop;
         continue;
+      }
+      if (m && name && EXT_TAGS.has(name) && !m[1] && !m[4]) {
+        const closeRe = new RegExp(`</${name}\\s*>`, 'gi');
+        closeRe.lastIndex = i + m[0].length;
+        const cm = closeRe.exec(text);
+        if (cm) {
+          // MediaWiki doesn't substitute inside extension tags either.
+          if (mode === 'pst') push({ t: 'raw', text: text.slice(i, cm.index + cm[0].length) });
+          else push({ t: 'ext', open: m[0], close: cm[0], inner: buildTree(text.slice(i + m[0].length, cm.index), mode) });
+          i = cm.index + cm[0].length;
+          continue;
+        }
       }
       if (m && name && INCLUSION_TAGS.has(name)) {
         const closing = !!m[1];
@@ -268,6 +292,7 @@ export function serialize(nodes: PNode[]): string {
     if (typeof n === 'string') out += n;
     else if (n.t === 'eq') out += '=';
     else if (n.t === 'raw') out += n.text;
+    else if (n.t === 'ext') out += n.open + serialize(n.inner) + n.close;
     else {
       const b = n.t === 'tpl' ? ['{{', '}}'] : ['{{{', '}}}'];
       out += b[0] + n.parts.map((p) => serialize(p.nodes)).join('|') + b[1];
@@ -429,6 +454,10 @@ export class Preprocessor {
     while (todo.length && titles.length < MAX_TEMPLATES) {
       for (const n of todo.pop()!) {
         if (typeof n === 'string' || n.t === 'raw' || n.t === 'eq') continue;
+        if (n.t === 'ext') {
+          todo.push(n.inner);
+          continue;
+        }
         if (n.t === 'tpl') {
           const name = n.parts[0].nodes;
           if (name.length === 1 && typeof name[0] === 'string') {
@@ -485,6 +514,7 @@ export class Preprocessor {
         if (typeof n === 'string') out += n;
         else if (n.t === 'eq') out += '=';
         else if (n.t === 'raw') out += n.comment && mode === 'full' ? '' : n.text;
+        else if (n.t === 'ext') out += n.open + (await this.expand(n.inner, frame, mode)) + n.close;
         else if (n.t === 'arg') out += await this.expandArg(n, frame, mode);
         else out += await this.expandTemplate(n, frame, mode);
       }

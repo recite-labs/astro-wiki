@@ -36,6 +36,11 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   - limits as in MediaWiki: template loops, depth 40, 2 MB post-expand size, 100 `#ifexist` calls
   - template headings get no `[edit]` link and don't change section numbers
   - the edit form lists "Templates used on this page"
+- References, like the Cite extension: `<ref>`, named refs reused with `<ref name="x" />`,
+  `group="note"`, list-defined refs, and `<references />` placed directly or through a
+  `{{reflist}}`-style template. Refs can come from templates and `{{#tag:ref|…}}`, and a `|`
+  inside a ref doesn't split template arguments. The output has `[1]` superscripts and ↑ a b
+  back-links, with MediaWiki's ids and its "Cite error" messages.
 - HTML sanitizer: an allowlist of tags and attributes, CSS checks and tag balancing, following
   MediaWiki's `Sanitizer.php`.
 - Editing: preview, "show changes", section editing (`&section=N`) and "Add topic" on talk pages.
@@ -128,7 +133,7 @@ design system:
 
 ### Not implemented yet
 
-Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, moving subpages,
+Lua modules (`{{#invoke:}}`), file uploads and images, moving subpages,
 preferences, email and the MediaWiki API (`api.php`).
 
 ## Run locally
@@ -198,7 +203,7 @@ to turn it on.
 ## Tests
 
 ```bash
-npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters (Vitest)
+npm test                    # parser, templates, sanitizer, sections, titles, search, spam filters, references (Vitest)
 npm run db:reset:local && npm run dev
 npm run test:e2e            # Playwright flows against the dev server (first account must be new)
 ```
@@ -211,6 +216,7 @@ The end-to-end suite covers:
 - edit conflicts and automatic section merging
 - talk-page topics and signatures
 - templates: parameters, parser functions, `<noinclude>`, `subst:` and missing templates
+- references: numbering, named reuse, groups, `{{reflist}}` and the missing-list error
 - protection, blocks and user rights
 - CSRF and XSS attempts
 - redirects, search and special pages
@@ -231,6 +237,7 @@ migrations/               D1 schema (MediaWiki-style tables)
 src/wiki/config.ts        LocalSettings equivalent
 src/wiki/preprocessor.ts  templates, parameters, parser functions, subst
 src/wiki/parser.ts        wikitext → HTML
+src/wiki/cite.ts          <ref> and <references /> (Cite)
 src/wiki/sanitizer.ts     HTML allowlist, CSS checks, tag balancing
 src/wiki/actions.ts       view, edit/submit, history, diff, raw, protect, rollback, purge
 src/wiki/pageops.ts       move, delete and undelete

@@ -687,6 +687,36 @@ await step('anti-spam: blacklisted links, newbie rate limit and the abuse log', 
   await ctxC.close();
 });
 
+await step('references: footnotes, named reuse, groups and {{reflist}}', async () => {
+  const p = `Cited ${run}`;
+  await edit(a, `Template:Reflist ${run}`, '<div class="reflist"><references /></div>');
+  await edit(
+    a,
+    p,
+    `Water is wet.<ref>[https://example.org A source], p. 1</ref> Fire is hot.<ref name="b">Book ''B''</ref> Again.<ref name="b" />\n` +
+      `A note.<ref group="note">Just a note</ref>\n== Notes ==\n<references group="note" />\n== References ==\n{{Reflist ${run}}}`,
+  );
+  assert.equal(await a.locator('sup.reference').count(), 4);
+  assert.equal(await a.locator('sup.reference').nth(0).textContent(), '[1]');
+  assert.equal(await a.locator('sup.reference').nth(2).textContent(), '[2]');
+  assert.equal(await a.locator('sup.reference').nth(3).textContent(), '[note 1]');
+  assert.equal(await a.locator('.reflist ol.references > li').count(), 2);
+  assert.equal(await a.locator('ol.references[data-mw-group="note"] > li').count(), 1);
+  assert.match(await a.textContent('.reflist ol.references > li:nth-child(2)'), /↑ a b Book B/);
+  assert.equal(await a.locator('.reflist .reference-text a.external').count(), 1);
+  // Superscripts and back-links point at each other.
+  await a.click('sup.reference >> nth=1');
+  assert.equal(await a.evaluate(() => location.hash), '#cite_note-b-2');
+  await a.click('#cite_note-b-2 .mw-cite-backlink a >> text=b');
+  assert.equal(await a.evaluate(() => location.hash), '#cite_ref-b_2-1');
+  // Refs without a list show MediaWiki's error.
+  await a.goto(`${BASE}/w/index.php?title=${encodeURIComponent(p)}&action=edit`);
+  await a.fill('#wpTextbox1', 'Claim.<ref>Orphan</ref>');
+  await a.click('button[name=wpPreview]');
+  await a.waitForLoadState();
+  assert.match(await a.textContent('#wikiPreview'), /Cite error: There are <ref> tags on this page/);
+});
+
 await step('redirects are followed with "Redirected from"', async () => {
   await edit(a, `Redirect ${run}`, `#REDIRECT [[${page1}]]`);
   assert.match(await a.textContent('.redirectMsg'), /Redirect to/);
