@@ -10,10 +10,11 @@ import {
 } from './db';
 import { link, logLineHtml, logListHtml, specialPage, userLinkHtml, userPage, userTalkPage, userToolLinks } from './format';
 import { escapeAttr, escapeHtml } from './html';
+import { categoryInfo } from './category';
 import { getBacklinks, getLonelyPages, getPagesFrom, getWanted } from './links';
 import { updatePageLinks } from './actions';
 import { formatDate, formatTime, EXPIRY_OPTIONS, nowIso, parseExpiry } from './time';
-import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, Title } from './title';
+import { isIPAddress, NAMESPACE_NAMES, normalizeUserName, NS, Title } from './title';
 import { can } from './user';
 import { errorView, type FormSpec, type FormView, type ListView, type View } from './views';
 
@@ -762,6 +763,56 @@ const refreshLinks: Handler = async (ctx) => {
   });
 };
 
+// ---- Categories -----------------------------------------------------------------------------
+
+/** Special:Categories: every category with members or a page, with member counts. */
+const categoriesPage: Handler = async (ctx) => {
+  const limit = 200;
+  const from = (ctx.param('from') ?? '').trim().replace(/ /g, '_');
+  const fromKey = from ? Title.newFromText(from, NS.CATEGORY)?.dbKey ?? from : '';
+  const { results } = await ctx.db
+    .prepare(
+      `SELECT name, sum(n) AS n FROM (
+         SELECT cl_to AS name, count(*) AS n FROM categorylinks GROUP BY cl_to
+         UNION ALL SELECT page_title, 0 FROM page WHERE page_namespace = ${NS.CATEGORY}
+       ) WHERE name >= ? GROUP BY name ORDER BY name LIMIT ?`,
+    )
+    .bind(fromKey, limit + 1)
+    .all<{ name: string; n: number }>();
+  const info = await categoryInfo(ctx.db, results.slice(0, limit).map((r) => r.name));
+  const items = results.slice(0, limit).map((r) => {
+    const t = Title.make(NS.CATEGORY, r.name);
+    const exists = info.get(r.name)?.exists;
+    const a = exists ? link(t, t.text) : `<a href="${escapeAttr(t.url({ action: 'edit', redlink: 1 }))}" class="new">${escapeHtml(t.text)}</a>`;
+    return `${a} (${r.n} ${r.n === 1 ? 'member' : 'members'})`;
+  });
+  return {
+    kind: 'list', heading: 'Categories', title: specialPage('Categories'), action: 'special', items, columns: true,
+    intro: '<p>The following categories exist on the wiki, or have pages in them.</p>',
+    empty: 'There are no categories yet.',
+    form: { method: 'get', action: specialPage('Categories').url(), submit: 'Go', inline: true, fields: [{ type: 'text', name: 'from', label: 'Display categories starting at', value: from.replace(/_/g, ' ') }] },
+    next: results.length > limit ? { href: specialPage('Categories').url({ from: results[limit].name }), label: 'Next page' } : null,
+  };
+};
+
+/** Special:UnusedCategories: category pages with no members. */
+const unusedCategories: Handler = async (ctx) => {
+  const { results } = await ctx.db
+    .prepare(
+      `SELECT page_title FROM page WHERE page_namespace = ${NS.CATEGORY}
+       AND NOT EXISTS (SELECT 1 FROM categorylinks WHERE cl_to = page_title)
+       AND NOT EXISTS (SELECT 1 FROM page_props WHERE pp_page = page_id AND pp_propname = 'expectunusedcategory')
+       ORDER BY page_title LIMIT 500`,
+    )
+    .all<{ page_title: string }>();
+  return {
+    kind: 'list', heading: 'Unused categories', title: specialPage('UnusedCategories'), action: 'special', columns: true,
+    intro: '<p>The following category pages exist, although no other page or category uses them.</p>',
+    items: results.map((r) => link(Title.make(NS.CATEGORY, r.page_title))),
+    empty: 'There are no results for this report.',
+  };
+};
+
 export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'UserLogin', heading: 'Log in', group: 'Login / create account', handler: userLogin, public: true },
   { name: 'CreateAccount', heading: 'Create account', group: 'Login / create account', handler: createAccount, public: true },
@@ -771,6 +822,8 @@ export const SPECIAL_PAGES: SpecialPage[] = [
   { name: 'Log', heading: 'Logs', group: 'Recent changes and logs', handler: logPage },
   { name: 'AllPages', heading: 'All pages', group: 'Lists of pages', handler: allPages },
   { name: 'ProtectedPages', heading: 'Protected pages', group: 'Lists of pages', handler: protectedPages },
+  { name: 'Categories', heading: 'Categories', group: 'Lists of pages', handler: categoriesPage },
+  { name: 'UnusedCategories', heading: 'Unused categories', group: 'Maintenance reports', handler: unusedCategories },
   { name: 'WhatLinksHere', heading: 'What links here', group: 'Page tools', handler: whatLinksHere },
   { name: 'WantedPages', heading: 'Wanted pages', group: 'Maintenance reports', handler: wantedPage('pages', 'WantedPages', 'Wanted pages', 'link') },
   { name: 'WantedTemplates', heading: 'Wanted templates', group: 'Maintenance reports', handler: wantedPage('templates', 'WantedTemplates', 'Wanted templates', 'transclusion') },

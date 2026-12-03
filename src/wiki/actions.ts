@@ -7,6 +7,7 @@ import {
   byteLength, getAdjacentRevisionId, getEditRestriction, getHistory, getLogs, getOrCreateActor, getPage, getPageById,
   getPageTexts, getRevision, logStatement, pagesExist, saveRevision, type PageRow, type RevisionRow,
 } from './db';
+import { categoryInfo, categoryListing } from './category';
 import { diffRows } from './diff';
 import { linkDataFromParse, linksUpdateStatements } from './links';
 import { getParserCache, purgeParserCache, saveParserCache, touchBacklinksStatements } from './parsercache';
@@ -112,6 +113,7 @@ export async function viewAction(ctx: Ctx, title: Title): Promise<View | Respons
       noindex: true,
       canCreate: errors.length === 0,
       protectedLevel: restriction?.level ?? null,
+      categoryListing: title.ns === NS.CATEGORY ? await categoryListing(ctx, title) : undefined,
       ...tabs,
     };
   }
@@ -157,7 +159,7 @@ async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: Pa
   const tabs = await tabState(ctx, title);
   const restriction = page ? await getEditRestriction(ctx.db, title, page) : null;
 
-  const catExists = await pagesExist(ctx.db, out.categories);
+  const catInfo = await categoryInfo(ctx.db, out.categories.map((c) => c.dbKey));
   let html = out.html + (cacheNote ? '\n' + cacheNote : '');
   if (out.redirect) {
     const t = out.redirect;
@@ -191,7 +193,8 @@ async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: Pa
     action: 'view',
     html,
     headings: out.headings,
-    categories: out.categories.map((c) => ({ title: c, exists: catExists.has(c.key) })),
+    // Hidden categories (__HIDDENCAT__) aren't shown on their members, as in MediaWiki.
+    categories: out.categories.filter((c) => !catInfo.get(c.dbKey)?.hidden).map((c) => ({ title: c, exists: !!catInfo.get(c.dbKey)?.exists })),
     revision: { id: rev.rev_id, timestamp: rev.rev_timestamp, isLatest, userName: rev.actor_name, comment: rev.rev_comment },
     redirectTarget: out.redirect,
     protectedLevel: restriction?.level ?? null,
@@ -199,6 +202,10 @@ async function renderRevision(ctx: Ctx, title: Title, rev: RevisionRow, page: Pa
     noindex: !isLatest,
     ...tabs,
   };
+  if (title.ns === NS.CATEGORY) {
+    view.categoryListing = await categoryListing(ctx, title);
+    view.hiddenCategory = !!(await categoryInfo(ctx.db, [title.dbKey])).get(title.dbKey)?.hidden;
+  }
   return view;
 }
 

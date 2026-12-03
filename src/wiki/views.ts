@@ -35,12 +35,16 @@ export interface ArticleView extends ViewBase {
   revision: { id: number; timestamp: string; isLatest: boolean; userName: string; comment: string };
   redirectTarget: Title | null;
   protectedLevel: string | null;
+  /** Category pages: the member listing (HTML) and whether the category is hidden. */
+  categoryListing?: string;
+  hiddenCategory?: boolean;
 }
 
 export interface MissingView extends ViewBase {
   kind: 'missing';
   canCreate: boolean;
   protectedLevel: string | null;
+  categoryListing?: string;
 }
 
 export interface EditView extends ViewBase {

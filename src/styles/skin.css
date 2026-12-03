@@ -161,6 +161,16 @@ table.wikitable caption { font-weight: var(--font-weight-bold); }
 .catlinks ul { display: inline; margin: 0; padding: 0; list-style: none; }
 .catlinks li { display: inline-block; padding: 0 var(--spacing-50); border-left: var(--border-width-base) solid var(--border-color-subtle); line-height: 1.25; margin: 2px 0; }
 .catlinks li:first-child { border-left: 0; }
+
+/* Category listings */
+.mw-category-generated h2 { margin-top: var(--spacing-150); }
+.mw-category { column-width: 24em; column-gap: var(--spacing-200); }
+.mw-category-group { break-inside: avoid; }
+.mw-category-group h3 { font-size: var(--font-size-medium); margin: var(--spacing-50) 0 var(--spacing-25); font-family: var(--font-family-system-sans); font-weight: var(--font-weight-bold); }
+.mw-category-group ul { margin: 0 0 var(--spacing-50); padding-left: var(--spacing-125); }
+.mw-category-count { color: var(--color-subtle); font-size: var(--font-size-small); }
+.redirect-in-category { font-style: italic; }
+.mw-category-nav { margin: var(--spacing-50) 0; }
 .noarticletext { padding: var(--spacing-50) 0; }
 .searchmatch { font-weight: var(--font-weight-bold); }
 .searchresult { color: var(--color-subtle); }

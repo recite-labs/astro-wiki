@@ -20,7 +20,7 @@ async function step(name, fn) {
     console.log('✓', name);
   } catch (e) {
     results.push(['FAIL', name]);
-    console.log('✗', name, '\n   ', e.message.split('\n').slice(0, 4).join('\n    '));
+    console.log('✗', name, '\n   ', e.message.split("\n").slice(0, 14).join('\n    '));
   }
 }
 
@@ -361,6 +361,33 @@ await step('parser cache: hit after save, invalidated by template edits and page
   await edit(a, `Clock ${run}`, '{{CURRENTYEAR}}');
   await a.goto(`${BASE}/wiki/Clock_${run}`);
   assert.match(await a.content(), /Parser cache hit/);
+});
+
+await step('category pages list subcategories and pages by sort key; hidden categories', async () => {
+  const cat = `Fruit ${run}`;
+  await edit(a, `Category:Hidden ${run}`, '__HIDDENCAT__ Tracking category.');
+  await edit(a, `Apple ${run}`, `An apple. [[Category:${cat}]] [[Category:Hidden ${run}]]`);
+  await edit(a, `Banana ${run}`, `A banana. [[Category:${cat}]]`);
+  await edit(a, `Cherry ${run}`, `A cherry. [[Category:${cat}|Aardvark]]`);
+  await edit(a, `Date ${run}`, `{{DEFAULTSORT:Zzz}}A date. [[Category:${cat}]]`);
+  await edit(a, `Category:Berries ${run}`, `Berries. [[Category:${cat}]]`);
+  await edit(a, `Strawberry ${run}`, `[[Category:Berries ${run}]]`);
+  // The category page itself doesn't exist, but still lists its members.
+  await a.goto(`${BASE}/wiki/Category:${encodeURIComponent(cat.replace(/ /g, '_'))}`);
+  assert.match(await a.textContent('.noarticletext'), /There is currently no text/);
+  assert.deepEqual(await a.locator('#mw-pages li').allTextContents(), [`Cherry ${run}`, `Apple ${run}`, `Banana ${run}`, `Date ${run}`]);
+  assert.deepEqual(await a.locator('#mw-pages h3').allTextContents(), ['A', 'B', 'Z']);
+  assert.match(await a.textContent('#mw-pages'), /The following 4 pages are in this category, out of 4 total/);
+  assert.match(await a.textContent('#mw-subcategories'), new RegExp(`Berries ${run} \\(1 P\\)`));
+  // Hidden categories aren't shown on member pages.
+  await a.goto(`${BASE}/wiki/Apple_${run}`);
+  const catlinks = await a.textContent('#catlinks');
+  assert.match(catlinks, new RegExp(cat));
+  assert.doesNotMatch(catlinks, /Hidden/);
+  await a.goto(`${BASE}/wiki/Category:Hidden_${run}`);
+  assert.match(await a.textContent('#bodyContent'), /This category is a hidden category/);
+  await a.goto(`${BASE}/wiki/Special:Categories?from=${encodeURIComponent(cat)}`);
+  assert.match(await a.textContent('#bodyContent'), new RegExp(`${cat} \\(5 members\\)`));
 });
 
 await step('redirects are followed with "Redirected from"', async () => {

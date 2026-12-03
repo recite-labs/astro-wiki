@@ -51,6 +51,10 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
   save, like MediaWiki's LinksUpdate.
 - Special:WhatLinksHere (links, transclusions and redirects), WantedPages, WantedTemplates,
   WantedCategories, UncategorizedPages and DeadendPages.
+- Category pages list their subcategories (with member counts), pages and media. They are sorted by
+  sort key (`[[Category:X|key]]`, `{{DEFAULTSORT:}}`), grouped by first letter and paged 200 at a
+  time. `__HIDDENCAT__` categories aren't shown on their members. Special:Categories and
+  Special:UnusedCategories list them.
 - A parser cache (MediaWiki's ParserCache) in D1. Saving a template re-renders the pages that use
   it, and creating a page turns links to it blue. Time-dependent output (`{{CURRENTYEAR}}`,
   `#time`) expires after an hour. `action=purge` clears a page's entry.
@@ -72,7 +76,7 @@ and the schema follows MediaWiki's naming (`page`, `revision`, `actor`, `user_gr
 
 **Special pages**
 
-RecentChanges, Contributions, AllPages, WhatLinksHere, Search, Random, ListUsers, UserRights, Block, Unblock,
+RecentChanges, Contributions, AllPages, Categories, WhatLinksHere, Search, Random, ListUsers, UserRights, Block, Unblock,
 BlockList, Log, ProtectedPages, Statistics, Version, SpecialPages, MyPage, MyTalk.
 
 **Skin**
@@ -90,7 +94,7 @@ design system:
 
 ### Not implemented yet
 
-Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, categories as page listings, page move and delete,
+Lua modules (`{{#invoke:}}`), `<ref>` and references, file uploads and images, page move and delete,
 watchlists, preferences, email and the MediaWiki API (`api.php`).
 
 ## Run locally
@@ -155,6 +159,7 @@ The end-to-end suite covers:
 - redirects, search and special pages
 - link tables: WhatLinksHere, wanted pages and categories, RefreshLinks
 - the parser cache and its invalidation
+- category listings, sort keys and hidden categories
 - login throttling, logging out and logging back in
 
 ## Layout
