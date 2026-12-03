@@ -1,5 +1,7 @@
 # AstroWiki
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/recite-labs/astro-wiki)
+
 A MediaWiki-style wiki engine rebuilt on [Astro](https://astro.build), running on
 Cloudflare Workers with its data in Cloudflare D1.
 
@@ -70,11 +72,18 @@ Create an account. The first one becomes the administrator.
 
 ## Deploy to Cloudflare
 
+**One click:** use the **Deploy to Cloudflare** button at the top of this README. Cloudflare copies
+the repository to your GitHub or GitLab account, creates the D1 database, runs `npm run build`,
+then `npm run deploy` (which applies the migrations and deploys the Worker). It sets up builds on
+every push, too. The button only works while this repository is public.
+
+**From the command line:**
+
 ```bash
 npx wrangler login
-npx wrangler d1 create astrowiki          # copy the database_id into wrangler.jsonc
-npm run db:migrate:remote
-npm run deploy
+npx wrangler d1 create astrowiki          # add the printed database_id to the DB entry in wrangler.jsonc
+npm run build
+npm run deploy                            # applies migrations, then deploys
 ```
 
 Create your account as soon as the deploy finishes: whoever signs up first becomes the
